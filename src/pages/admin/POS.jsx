@@ -1,0 +1,563 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  PackageSearch,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Search,
+  ShoppingCart,
+} from 'lucide-react'
+import { useAuth } from '../../context/auth'
+import { supabase } from '../../lib/supabase'
+import {
+  addToCart,
+  buildSaleRequest,
+  cartCount,
+  cartTotal,
+  removeFromCart,
+  syncCartWithProducts,
+} from '../../lib/cart'
+import { formatGs } from '../../lib/format'
+import { friendlySaleError, isBusinessSaleError } from '../../lib/sales'
+import Alert from '../../components/ui/Alert'
+import Button from '../../components/ui/Button'
+import Modal from '../../components/ui/Modal'
+import ProductThumb from '../../components/ui/ProductThumb'
+import StockBadge from '../../components/ui/StockBadge'
+import { inputClass } from '../../components/ui/formStyles'
+import CartPanel from '../../components/admin/CartPanel'
+import ReceiptModal from '../../components/admin/ReceiptModal'
+
+const DEFAULT_PAYMENT_METHOD = 'efectivo'
+const DEFAULT_CHANNEL = 'pos'
+
+export default function POS() {
+  const { store } = useAuth()
+
+  const [products, setProducts] = useState([])
+  const [categories, setCategories] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+
+  const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('all')
+
+  const [cart, setCart] = useState([])
+  const [customerName, setCustomerName] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState(DEFAULT_PAYMENT_METHOD)
+  const [channel, setChannel] = useState(DEFAULT_CHANNEL)
+  const [processing, setProcessing] = useState(false)
+  const [saleError, setSaleError] = useState('')
+  const [mobileCartOpen, setMobileCartOpen] = useState(false)
+
+  const [lastReceipt, setLastReceipt] = useState(null)
+  const [receiptOpen, setReceiptOpen] = useState(false)
+  const checkoutRef = useRef({ signature: null, requestId: null })
+
+  const loadCatalog = useCallback(
+    async ({ syncCart = false } = {}) => {
+      const [productsResult, categoriesResult] = await Promise.all([
+        supabase
+          .from('products')
+          .select('*')
+          .eq('store_id', store.id)
+          .eq('active', true)
+          .order('name', { ascending: true }),
+        supabase.from('categories').select('*').eq('store_id', store.id).order('name', { ascending: true }),
+      ])
+
+      if (productsResult.error || categoriesResult.error) {
+        setCatalogError('No se pudo cargar el catálogo. Revisá tu conexión e intentá de nuevo.')
+        setLoading(false)
+        return false
+      }
+
+      const nextProducts = productsResult.data ?? []
+      setProducts(nextProducts)
+      setCategories(categoriesResult.data ?? [])
+      setCatalogError('')
+      setLoading(false)
+      if (syncCart) setCart((previous) => syncCartWithProducts(previous, nextProducts))
+      return true
+    },
+    [store.id],
+  )
+
+  useEffect(() => {
+    loadCatalog()
+  }, [loadCatalog])
+
+  async function handleRefresh() {
+    if (refreshing || processing) return
+    setRefreshing(true)
+    try {
+      await loadCatalog({ syncCart: true })
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const categoriesById = useMemo(
+    () => new Map(categories.map((category) => [category.id, category.name])),
+    [categories],
+  )
+
+  const quantityById = useMemo(
+    () => new Map(cart.map((item) => [item.product_id, item.quantity])),
+    [cart],
+  )
+
+  const filteredProducts = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    return products.filter((product) => {
+      if (categoryFilter !== 'all' && product.category_id !== categoryFilter) return false
+      if (!term) return true
+      return (
+        product.name.toLowerCase().includes(term) ||
+        (product.sku ?? '').toLowerCase().includes(term)
+      )
+    })
+  }, [products, categoryFilter, search])
+
+  const total = cartTotal(cart)
+  const totalCount = cartCount(cart)
+  const hasCatalogFilters = search.trim() !== '' || categoryFilter !== 'all'
+
+  function clearCatalogFilters() {
+    setSearch('')
+    setCategoryFilter('all')
+  }
+
+  function handleAdd(product) {
+    setSaleError('')
+    setCart((previous) => addToCart(previous, product, 1))
+  }
+
+  function handleIncrement(productId) {
+    setSaleError('')
+    setCart((previous) => {
+      const line = previous.find((item) => item.product_id === productId)
+      if (!line) return previous
+      const product = products.find((item) => item.id === productId) ?? {
+        id: line.product_id,
+        name: line.name,
+        sale_price: line.sale_price,
+        stock: line.stock,
+      }
+      return addToCart(previous, product, 1)
+    })
+  }
+
+  function handleDecrement(productId) {
+    setSaleError('')
+    setCart((previous) => {
+      const line = previous.find((item) => item.product_id === productId)
+      if (!line) return previous
+      return addToCart(
+        previous,
+        {
+          id: line.product_id,
+          name: line.name,
+          sale_price: line.sale_price,
+          stock: line.stock,
+        },
+        -1,
+      )
+    })
+  }
+
+  function handleRemove(productId) {
+    setSaleError('')
+    setCart((previous) => removeFromCart(previous, productId))
+  }
+
+  function handleCustomerNameChange(value) {
+    setSaleError('')
+    setCustomerName(value)
+  }
+
+  function handlePaymentMethodChange(value) {
+    setSaleError('')
+    setPaymentMethod(value)
+  }
+
+  function handleChannelChange(value) {
+    setSaleError('')
+    setChannel(value)
+  }
+
+  async function handleCheckout() {
+    if (!cart.length || processing) return
+
+    setSaleError('')
+    setProcessing(true)
+
+    try {
+      const signature = JSON.stringify({
+        items: cart.map((item) => [item.product_id, item.quantity]),
+        customerName: customerName.trim(),
+        paymentMethod,
+        channel,
+      })
+
+      if (checkoutRef.current.signature !== signature || !checkoutRef.current.requestId) {
+        checkoutRef.current = { signature, requestId: crypto.randomUUID() }
+      }
+
+      const request = buildSaleRequest({
+        storeId: store.id,
+        items: cart,
+        customerName,
+        paymentMethod,
+        channel,
+        requestId: checkoutRef.current.requestId,
+      })
+
+      const { data: sale, error } = await supabase.rpc('register_sale', request)
+
+      if (error) {
+        setSaleError(friendlySaleError(error))
+        if (isBusinessSaleError(error)) {
+          await loadCatalog({ syncCart: true })
+        }
+        return
+      }
+
+      checkoutRef.current = { signature: null, requestId: null }
+
+      let receiptItems = cart.map((item) => ({
+        product_name: item.name,
+        quantity: item.quantity,
+        unit_price: item.sale_price,
+      }))
+
+      const { data: savedItems, error: itemsError } = await supabase
+        .from('sale_items')
+        .select('product_name, quantity, unit_price')
+        .eq('sale_id', sale.id)
+        .order('product_name', { ascending: true })
+
+      if (!itemsError && savedItems?.length) receiptItems = savedItems
+
+      setLastReceipt({ sale, items: receiptItems, store })
+      setReceiptOpen(true)
+      setMobileCartOpen(false)
+      setCart([])
+      setCustomerName('')
+      setPaymentMethod(DEFAULT_PAYMENT_METHOD)
+      setChannel(DEFAULT_CHANNEL)
+      await loadCatalog()
+    } catch (error) {
+      setSaleError(friendlySaleError(error))
+    } finally {
+      setProcessing(false)
+    }
+  }
+
+  const cartPanelProps = {
+    items: cart,
+    count: totalCount,
+    total,
+    customerName,
+    onCustomerNameChange: handleCustomerNameChange,
+    paymentMethod,
+    onPaymentMethodChange: handlePaymentMethodChange,
+    channel,
+    onChannelChange: handleChannelChange,
+    onIncrement: handleIncrement,
+    onDecrement: handleDecrement,
+    onRemove: handleRemove,
+    onCheckout: handleCheckout,
+    processing,
+    error: saleError,
+  }
+
+  return (
+    <div className="space-y-6 pb-28 lg:pb-0">
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="max-w-2xl">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+            Ventas
+          </p>
+          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+            Punto de venta
+          </h1>
+          <p className="mt-2 text-sm leading-6 text-slate-600">
+            Tocá un producto para sumarlo al carrito. Al cobrar, el stock se descuenta en el
+            servidor y se genera el ticket.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            onClick={handleRefresh}
+            disabled={refreshing || processing}
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={`size-4 ${refreshing ? 'animate-spin' : ''}`}
+            />
+            {refreshing ? 'Actualizando...' : 'Actualizar stock'}
+          </Button>
+          {lastReceipt ? (
+            <Button variant="secondary" onClick={() => setReceiptOpen(true)}>
+              <ReceiptText aria-hidden="true" className="size-4" />
+              Último ticket
+            </Button>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_380px]">
+        <section aria-label="Catálogo para vender" className="min-w-0 space-y-4">
+          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Buscar producto o SKU"
+                aria-label="Buscar producto"
+                className={`${inputClass} pl-10`}
+              />
+            </div>
+            {hasCatalogFilters ? (
+              <Button variant="ghost" size="sm" onClick={clearCatalogFilters}>
+                Limpiar filtros
+              </Button>
+            ) : null}
+          </div>
+
+          {categories.length > 0 ? (
+            <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Filtrar por categoría">
+              <button
+                type="button"
+                aria-pressed={categoryFilter === 'all'}
+                onClick={() => setCategoryFilter('all')}
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                  categoryFilter === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Todos
+              </button>
+              {categories.map((category) => (
+                <button
+                  key={category.id}
+                  type="button"
+                  aria-pressed={categoryFilter === category.id}
+                  onClick={() => setCategoryFilter(category.id)}
+                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                    categoryFilter === category.id
+                      ? 'bg-slate-900 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {category.name}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {catalogError ? (
+            <div className="space-y-3">
+              <Alert tone="error">{catalogError}</Alert>
+              <Button variant="secondary" size="sm" onClick={handleRefresh}>
+                Reintentar
+              </Button>
+            </div>
+          ) : null}
+
+          {loading ? (
+            <div role="status">
+              <span className="sr-only">Cargando catálogo...</span>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
+                {Array.from({ length: 6 }).map((_, index) => (
+                  <div
+                    key={index}
+                    className="h-40 animate-pulse rounded-2xl border border-slate-200 bg-white p-4"
+                  >
+                    <div className="flex gap-3">
+                      <div className="size-14 rounded-xl bg-slate-100" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-4 w-3/4 rounded bg-slate-100" />
+                        <div className="h-3 w-1/2 rounded bg-slate-100" />
+                      </div>
+                    </div>
+                    <div className="mt-5 h-6 w-24 rounded bg-slate-100" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {!loading && !catalogError && products.length === 0 ? (
+            <div className="flex flex-col items-center rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center shadow-sm">
+              <span className="flex size-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+                <PackageSearch aria-hidden="true" className="size-7" />
+              </span>
+              <h2 className="mt-4 text-lg font-semibold tracking-tight text-slate-900">
+                No hay productos activos para vender
+              </h2>
+              <p className="mt-2 max-w-md text-sm leading-6 text-slate-600">
+                Cargá productos o activá los que tengas inactivos para que aparezcan acá.
+              </p>
+              <Link
+                to="/admin/productos"
+                className="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                <Plus aria-hidden="true" className="size-4" />
+                Ir a Productos
+              </Link>
+            </div>
+          ) : null}
+
+          {!loading && products.length > 0 && filteredProducts.length === 0 ? (
+            <div className="flex flex-col items-center rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center shadow-sm">
+              <span className="flex size-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+                <Search aria-hidden="true" className="size-5" />
+              </span>
+              <h2 className="mt-4 text-base font-semibold text-slate-900">
+                No hay productos con esos filtros
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Probá con otra búsqueda o elegí otra categoría.
+              </p>
+              <Button variant="secondary" size="sm" onClick={clearCatalogFilters} className="mt-5">
+                Limpiar filtros
+              </Button>
+            </div>
+          ) : null}
+
+          {!loading && filteredProducts.length > 0 ? (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredProducts.map((product) => {
+                const inCart = quantityById.get(product.id) ?? 0
+                const out = product.stock <= 0
+                const atMax = !out && inCart >= product.stock
+                const disabled = out || atMax
+                const categoryName = categoriesById.get(product.category_id)
+
+                return (
+                  <button
+                    key={product.id}
+                    type="button"
+                    onClick={() => handleAdd(product)}
+                    disabled={disabled}
+                    aria-label={
+                      out
+                        ? `${product.name}: agotado`
+                        : atMax
+                          ? `${product.name}: ya agregaste todo el stock disponible`
+                          : `Agregar ${product.name} al carrito`
+                    }
+                    title={atMax ? 'Ya agregaste todo el stock disponible' : undefined}
+                    className="group flex h-full flex-col rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0 disabled:hover:shadow-sm"
+                  >
+                    <div className="flex items-start gap-3">
+                      <ProductThumb src={product.image_url} className="size-14" />
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 text-sm font-semibold leading-5 text-slate-900">
+                          {product.name}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          {categoryName ? (
+                            <span className="truncate text-xs text-slate-500">{categoryName}</span>
+                          ) : null}
+                          {inCart > 0 ? (
+                            <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white">
+                              {inCart} en carrito
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex items-end justify-between gap-3">
+                      <div>
+                        <p className="text-base font-bold tracking-tight tabular-nums text-slate-900">
+                          {formatGs(product.sale_price)}
+                        </p>
+                        <div className="mt-1.5">
+                          <StockBadge
+                            stock={product.stock}
+                            minStock={product.min_stock}
+                            showCount
+                          />
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
+                          disabled
+                            ? 'bg-slate-100 text-slate-400'
+                            : 'bg-slate-900 text-white transition group-hover:bg-slate-800'
+                        }`}
+                      >
+                        {out ? (
+                          <PackageSearch className="size-4" />
+                        ) : atMax ? (
+                          <ShoppingCart className="size-4" />
+                        ) : (
+                          <Plus className="size-4" />
+                        )}
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
+        </section>
+
+        <div className="hidden lg:sticky lg:top-24 lg:block lg:self-start">
+          <CartPanel {...cartPanelProps} idPrefix="desktop" />
+        </div>
+      </div>
+
+      {totalCount > 0 ? (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-8px_30px_rgba(15,23,42,0.08)] backdrop-blur lg:hidden">
+          <div className="mx-auto flex max-w-3xl items-center justify-between gap-4">
+            <div>
+              <p className="text-xs text-slate-500">
+                {totalCount} {totalCount === 1 ? 'unidad' : 'unidades'}
+              </p>
+              <p className="text-base font-bold tabular-nums text-slate-900">{formatGs(total)}</p>
+            </div>
+            <Button variant="accent" onClick={() => setMobileCartOpen(true)}>
+              <ShoppingCart aria-hidden="true" className="size-4" />
+              Ver carrito
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <Modal
+        open={mobileCartOpen}
+        onClose={() => {
+          if (!processing) setMobileCartOpen(false)
+        }}
+        title="Carrito"
+        description="Revisá las unidades, elegí cómo cobrar y confirmá la venta."
+        size="md"
+        dismissible={!processing}
+        bodyClassName="bg-slate-50"
+      >
+        <CartPanel {...cartPanelProps} idPrefix="mobile" hideTitle />
+      </Modal>
+
+      <ReceiptModal
+        open={receiptOpen && Boolean(lastReceipt)}
+        onClose={() => setReceiptOpen(false)}
+        receipt={lastReceipt}
+      />
+    </div>
+  )
+}

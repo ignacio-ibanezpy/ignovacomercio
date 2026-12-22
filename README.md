@@ -36,7 +36,9 @@ Base de la Fase 1: proyecto React + Vite + Tailwind CSS, rutas mínimas y esquem
 - `npm run build`: build de producción.
 - `npm run preview`: previsualizar el build.
 - `npm run lint`: oxlint.
+- `npm test`: pruebas unitarias de formato de Guaraníes, slugs, carrito, validaciones y errores.
 - `npm run test:db`: pruebas de esquema, RLS y `register_sale` con PGlite (Postgres en WASM, sin Docker).
+- `npm run test:all`: ejecuta ambas suites.
 
 ## Superficie pública de datos
 
@@ -61,3 +63,18 @@ Incluye:
 - Reglas acordadas: la tienda pública no escribe en la base, `expenses` es solo para gastos operativos y la tienda se crea en onboarding después del primer login.
 
 No incluye todavía autenticación, storefront, panel, Storage ni configuración de despliegue.
+
+## Fase 2
+
+Incluye:
+
+- Autenticación con Supabase Auth: login, registro, cierre de sesión, `AuthContext` y rutas protegidas.
+- Onboarding: si el usuario autenticado no tiene tienda, se le pide nombre, slug, WhatsApp, color y datos opcionales antes de entrar al panel.
+- Layout del panel con navegación adaptable (sidebar en escritorio, drawer en mobile).
+- Productos: listado con búsqueda y filtro por categoría, indicadores de stock, creación, edición y eliminación. La imagen se carga por URL (`image_url`); no hay subida de archivos todavía.
+- Categorías: creación, edición y eliminación; al borrar una categoría sus productos quedan sin categoría.
+- Punto de venta: catálogo de productos activos, carrito con control de stock, cliente opcional, canal (`pos` o `whatsapp`), método de pago y cobro mediante la RPC `register_sale`. El stock se descuenta en el servidor y la venta es idempotente por `client_request_id`.
+- Ticket: modal con el detalle de la venta y estilos `@media print` para imprimir solo el comprobante (80 mm).
+- Carrito adaptable: panel lateral en escritorio y modal con barra inferior en mobile.
+
+No incluye todavía historial de ventas, egresos, dashboard, configuración de la tienda, Storage ni storefront público (`/tienda/:slug` sigue como placeholder).

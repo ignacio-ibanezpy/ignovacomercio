@@ -1,0 +1,350 @@
+import { useState } from 'react'
+import { supabase } from '../../lib/supabase'
+import { parseNonNegativeInt } from '../../lib/validation'
+import Alert from '../ui/Alert'
+import Button from '../ui/Button'
+import Field from '../ui/Field'
+import Modal from '../ui/Modal'
+import { inputClass } from '../ui/formStyles'
+
+const MAX_INT = 2147483647
+const FORM_ID = 'product-form'
+
+function initialValues(product) {
+  if (!product) {
+    return {
+      name: '',
+      category_id: '',
+      sku: '',
+      description: '',
+      cost_price: '0',
+      sale_price: '',
+      stock: '0',
+      min_stock: '5',
+      image_url: '',
+      active: true,
+    }
+  }
+
+  return {
+    name: product.name ?? '',
+    category_id: product.category_id ?? '',
+    sku: product.sku ?? '',
+    description: product.description ?? '',
+    cost_price: String(product.cost_price ?? 0),
+    sale_price: String(product.sale_price ?? ''),
+    stock: String(product.stock ?? 0),
+    min_stock: String(product.min_stock ?? 5),
+    image_url: product.image_url ?? '',
+    active: product.active ?? true,
+  }
+}
+
+export default function ProductFormModal({
+  product,
+  categories,
+  storeId,
+  onClose,
+  onSaved,
+}) {
+  const [values, setValues] = useState(() => initialValues(product))
+  const [errors, setErrors] = useState({})
+  const [formError, setFormError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  function updateField(field, value) {
+    setValues((previous) => ({ ...previous, [field]: value }))
+    setErrors((previous) => (previous[field] ? { ...previous, [field]: undefined } : previous))
+  }
+
+  function parseOptionalInt(raw, fallback) {
+    if (raw.trim() === '') return fallback
+    const parsed = parseNonNegativeInt(raw)
+    return parsed !== null && parsed <= MAX_INT ? parsed : null
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (saving) return
+
+    setFormError('')
+    const nextErrors = {}
+    const cleanName = values.name.trim()
+
+    if (!cleanName) nextErrors.name = 'Ingresá un nombre para el producto.'
+    else if (cleanName.length > 160) nextErrors.name = 'Usá 160 caracteres como máximo.'
+
+    const salePrice = parseNonNegativeInt(values.sale_price)
+    if (salePrice === null || salePrice > MAX_INT) {
+      nextErrors.sale_price = 'Ingresá un precio entero en guaraníes, sin decimales.'
+    }
+
+    const costPrice = parseOptionalInt(values.cost_price, 0)
+    if (costPrice === null) {
+      nextErrors.cost_price = 'Ingresá un costo entero en guaraníes, sin decimales.'
+    }
+
+    const stock = parseOptionalInt(values.stock, 0)
+    if (stock === null) nextErrors.stock = 'Ingresá una cantidad entera de unidades.'
+
+    const minStock = parseOptionalInt(values.min_stock, 5)
+    if (minStock === null) nextErrors.min_stock = 'Ingresá un stock mínimo entero.'
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors)
+      return
+    }
+
+    setErrors({})
+    setSaving(true)
+
+    const payload = {
+      name: cleanName,
+      category_id: values.category_id || null,
+      sku: values.sku.trim() || null,
+      description: values.description.trim() || null,
+      cost_price: costPrice,
+      sale_price: salePrice,
+      stock,
+      min_stock: minStock,
+      image_url: values.image_url.trim() || null,
+      active: values.active,
+    }
+
+    try {
+      const query = product
+        ? supabase
+            .from('products')
+            .update(payload)
+            .eq('id', product.id)
+            .eq('store_id', storeId)
+            .select('id')
+            .single()
+        : supabase
+            .from('products')
+            .insert({ ...payload, store_id: storeId })
+            .select('id')
+            .single()
+
+      const { error } = await query
+      if (error) {
+        if (error.code === '23514') {
+          setFormError('Revisá los valores: hay un dato fuera de los límites permitidos.')
+        } else if (error.code === '42501') {
+          setFormError('No tenés permiso para guardar este producto.')
+        } else if (error.code === '23503') {
+          setFormError('La categoría seleccionada ya no existe. Recargá la página e intentá de nuevo.')
+        } else {
+          setFormError('No se pudo guardar el producto. Revisá tu conexión e intentá de nuevo.')
+        }
+        return
+      }
+
+      await onSaved()
+    } catch {
+      setFormError('No se pudo guardar el producto. Revisá tu conexión e intentá de nuevo.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={product ? 'Editar producto' : 'Nuevo producto'}
+      description={
+        product
+          ? 'Los cambios se aplican al catálogo y al punto de venta.'
+          : 'Completá los datos básicos. Después podés editarlo cuando quieras.'
+      }
+      size="lg"
+      dismissible={!saving}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancelar
+          </Button>
+          <Button type="submit" form={FORM_ID} loading={saving}>
+            {saving ? 'Guardando...' : product ? 'Guardar cambios' : 'Crear producto'}
+          </Button>
+        </>
+      }
+    >
+      <form id={FORM_ID} onSubmit={handleSubmit} noValidate className="space-y-5">
+        {formError ? <Alert tone="error">{formError}</Alert> : null}
+
+        <Field label="Nombre" htmlFor="product-name" error={errors.name} required>
+          <input
+            id="product-name"
+            type="text"
+            value={values.name}
+            onChange={(event) => updateField('name', event.target.value)}
+            placeholder="Ej: Remera algodón negra"
+            maxLength={160}
+            className={inputClass}
+            disabled={saving}
+            autoFocus
+          />
+        </Field>
+
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field
+            label="Categoría"
+            htmlFor="product-category"
+            hint={categories.length === 0 ? 'Todavía no hay categorías. Podés crearlas en Categorías.' : undefined}
+          >
+            <select
+              id="product-category"
+              value={values.category_id}
+              onChange={(event) => updateField('category_id', event.target.value)}
+              className={inputClass}
+              disabled={saving}
+            >
+              <option value="">Sin categoría</option>
+              {categories.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="SKU o código" htmlFor="product-sku" error={errors.sku}>
+            <input
+              id="product-sku"
+              type="text"
+              value={values.sku}
+              onChange={(event) => updateField('sku', event.target.value)}
+              placeholder="Ej: REM-NEG-M"
+              className={inputClass}
+              disabled={saving}
+            />
+          </Field>
+        </div>
+
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field label="Precio de venta (Gs.)" htmlFor="product-sale-price" error={errors.sale_price} required>
+            <input
+              id="product-sale-price"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              max={MAX_INT}
+              step="1"
+              value={values.sale_price}
+              onChange={(event) => updateField('sale_price', event.target.value)}
+              placeholder="150000"
+              className={inputClass}
+              disabled={saving}
+            />
+          </Field>
+
+          <Field
+            label="Costo (Gs.)"
+            htmlFor="product-cost-price"
+            error={errors.cost_price}
+            hint="Se usa para calcular la ganancia real."
+          >
+            <input
+              id="product-cost-price"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              max={MAX_INT}
+              step="1"
+              value={values.cost_price}
+              onChange={(event) => updateField('cost_price', event.target.value)}
+              placeholder="0"
+              className={inputClass}
+              disabled={saving}
+            />
+          </Field>
+        </div>
+
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field label="Stock actual (unidades)" htmlFor="product-stock" error={errors.stock}>
+            <input
+              id="product-stock"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              max={MAX_INT}
+              step="1"
+              value={values.stock}
+              onChange={(event) => updateField('stock', event.target.value)}
+              placeholder="0"
+              className={inputClass}
+              disabled={saving}
+            />
+          </Field>
+
+          <Field
+            label="Stock mínimo (alerta)"
+            htmlFor="product-min-stock"
+            error={errors.min_stock}
+            hint="Se marca como stock bajo cuando queda esta cantidad o menos."
+          >
+            <input
+              id="product-min-stock"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              max={MAX_INT}
+              step="1"
+              value={values.min_stock}
+              onChange={(event) => updateField('min_stock', event.target.value)}
+              placeholder="5"
+              className={inputClass}
+              disabled={saving}
+            />
+          </Field>
+        </div>
+
+        <Field
+          label="URL de la imagen"
+          htmlFor="product-image-url"
+          hint="Opcional. Por ahora se carga como enlace; la subida de archivos llega en una fase posterior."
+        >
+          <input
+            id="product-image-url"
+            type="url"
+            value={values.image_url}
+            onChange={(event) => updateField('image_url', event.target.value)}
+            placeholder="https://..."
+            className={inputClass}
+            disabled={saving}
+          />
+        </Field>
+
+        <Field label="Descripción" htmlFor="product-description">
+          <textarea
+            id="product-description"
+            rows={3}
+            value={values.description}
+            onChange={(event) => updateField('description', event.target.value)}
+            placeholder="Detalles, talle, color o lo que quieras mostrar en el catálogo."
+            className={`${inputClass} resize-y`}
+            disabled={saving}
+          />
+        </Field>
+
+        <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <input
+            type="checkbox"
+            checked={values.active}
+            onChange={(event) => updateField('active', event.target.checked)}
+            className="mt-0.5 size-4 accent-slate-900"
+            disabled={saving}
+          />
+          <span>
+            <span className="block text-sm font-medium text-slate-800">Producto activo</span>
+            <span className="mt-0.5 block text-xs leading-5 text-slate-500">
+              Los productos inactivos no se muestran en el catálogo público ni en el punto de venta.
+            </span>
+          </span>
+        </label>
+      </form>
+    </Modal>
+  )
+}

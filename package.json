@@ -8,7 +8,9 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test:db": "node --test tests/schema.test.mjs"
+    "test": "node --test tests/unit.test.mjs",
+    "test:db": "node --test tests/schema.test.mjs",
+    "test:all": "npm test && npm run test:db"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
