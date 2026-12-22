@@ -3,6 +3,8 @@
 --
 -- Decisiones aplicadas:
 --   * La tienda pública es solo lectura: no existe escritura anónima en ninguna tabla.
+--   * El catálogo público se lee desde la vista catalog_products (sin cost_price, min_stock ni sku);
+--     la tabla base products queda solo para el dueño.
 --   * sales y sale_items solo se escriben mediante register_sale(); el dueño únicamente los lee.
 --   * sales.client_request_id hace idempotente el registro de ventas desde el POS.
 --   * El costo de la mercadería vendida queda en sales.total_cost / sale_items.unit_cost;
@@ -133,6 +135,33 @@ create index sale_items_product_id_idx on public.sale_items (product_id);
 create index expenses_store_created_at_idx on public.expenses (store_id, created_at desc);
 
 -- ---------------------------------------------------------------------------
+-- Catálogo público (vista)
+-- ---------------------------------------------------------------------------
+-- Superficie de lectura para /tienda/:slug. La tabla products contiene cost_price,
+-- min_stock y sku, así que el público solo accede a esta vista con columnas explícitas.
+-- Se ejecuta con los privilegios de su dueño (postgres); mantener el filtro active = true.
+
+create view public.catalog_products
+with (security_barrier = true)
+as
+select
+  p.id,
+  p.store_id,
+  p.category_id,
+  p.name,
+  p.description,
+  p.sale_price,
+  p.stock,
+  p.image_url,
+  p.active,
+  p.created_at
+from public.products p
+where p.active = true;
+
+comment on view public.catalog_products is
+  'Catálogo público de solo lectura: productos activos sin cost_price, min_stock ni sku.';
+
+-- ---------------------------------------------------------------------------
 -- Row Level Security
 -- ---------------------------------------------------------------------------
 
@@ -207,12 +236,8 @@ create policy categories_delete_owner
     )
   );
 
--- products: el público solo ve activos; el dueño ve y gestiona todos los suyos.
-create policy products_select_public
-  on public.products for select
-  to anon, authenticated
-  using (active = true);
-
+-- products: la tabla base solo la lee su dueño (incluye cost_price). El catálogo público
+-- se lee desde la vista catalog_products.
 create policy products_select_owner
   on public.products for select
   to authenticated
@@ -350,6 +375,12 @@ create policy expenses_delete_owner
 
 grant usage on schema public to anon, authenticated;
 
+-- Endurece el schema para objetos de fases siguientes (en Supabase los privilegios por
+-- defecto suelen incluir a anon/authenticated; verificar siempre en el proyecto real).
+revoke create on schema public from public, anon, authenticated;
+alter default privileges in schema public revoke all on tables from anon, authenticated;
+alter default privileges in schema public revoke all on functions from anon, authenticated;
+
 revoke all on table
   public.stores,
   public.categories,
@@ -359,8 +390,13 @@ revoke all on table
   public.expenses
 from anon, authenticated;
 
-grant select on table public.stores, public.categories, public.products to anon, authenticated;
-grant select on table public.sales, public.sale_items, public.expenses to authenticated;
+revoke all on table public.catalog_products from anon, authenticated;
+
+-- Público: datos de tienda, categorías y catálogo de productos activos (sin columnas sensibles).
+grant select on table public.stores, public.categories, public.catalog_products to anon, authenticated;
+
+-- Autenticados: la tabla base products queda limitada por RLS a las filas del dueño.
+grant select on table public.products, public.sales, public.sale_items, public.expenses to authenticated;
 
 grant insert, update, delete on table
   public.stores,
@@ -377,7 +413,8 @@ to authenticated;
 --   * Ignora precios/costos/nombres enviados por el cliente: los lee de products.
 --   * Agrupa productos repetidos y bloquea filas en orden estable (FOR UPDATE).
 --   * Si un producto falla, toda la operación se revierte.
---   * Reintentos con el mismo p_client_request_id devuelven la venta ya creada.
+--   * Reintentos con el mismo p_client_request_id devuelven la venta ya creada,
+--     aunque el carrito enviado difiera (idempotencia por clave, no por payload).
 
 create or replace function public.register_sale(
   p_store_id uuid,

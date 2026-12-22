@@ -182,16 +182,41 @@ test('crea las 6 tablas con RLS habilitado', async () => {
   assert.ok(rows.every((row) => row.relrowsecurity === true))
 })
 
-test('anon solo lee tiendas, categorías y productos activos', async () => {
+test('anon lee el catálogo público solo por la vista y sin datos sensibles', async () => {
   const stores = await asAnon(async () => (await db.query('select id from public.stores')).rows)
   const categories = await asAnon(async () => (await db.query('select id from public.categories')).rows)
   const products = await asAnon(
-    async () => (await db.query('select id from public.products order by id')).rows,
+    async () => (await db.query('select * from public.catalog_products order by id')).rows,
   )
 
   assert.equal(stores.length, 2)
   assert.equal(categories.length, 2)
   assert.deepEqual(products.map((row) => row.id), [PRODUCT_A, PRODUCT_B])
+  assert.deepEqual(Object.keys(products[0]).sort(), [
+    'active',
+    'category_id',
+    'created_at',
+    'description',
+    'id',
+    'image_url',
+    'name',
+    'sale_price',
+    'stock',
+    'store_id',
+  ])
+  assert.equal('cost_price' in products[0], false)
+  assert.equal('min_stock' in products[0], false)
+  assert.equal('sku' in products[0], false)
+
+  await assert.rejects(
+    asAnon(() => db.query('select * from public.products')),
+    /permission denied/i,
+    'anon no debe poder leer la tabla base products (expone cost_price)',
+  )
+  await assert.rejects(
+    asAnon(() => db.query('select cost_price from public.catalog_products')),
+    /does not exist/i,
+  )
 })
 
 test('anon no puede leer datos privados ni escribir', async () => {
@@ -274,16 +299,21 @@ test('el dueño gestiona sus productos y no los de otra tienda', async () => {
   assert.equal(await stockOf(PRODUCT_A), 10)
 })
 
-test('cada dueño ve sus productos inactivos y solo los activos ajenos', async () => {
-  const seenByB = await asUser(OWNER_B, async () =>
+test('cada dueño ve solo sus productos en la tabla base y el catálogo ajeno activo por la vista', async () => {
+  const baseByA = await asUser(OWNER_A, async () =>
+    (await db.query('select id, cost_price from public.products order by id')).rows,
+  )
+  const baseByB = await asUser(OWNER_B, async () =>
     (await db.query('select id from public.products order by id')).rows,
   )
-  const seenByA = await asUser(OWNER_A, async () =>
-    (await db.query('select id from public.products order by id')).rows,
+  const catalogByB = await asUser(OWNER_B, async () =>
+    (await db.query('select id from public.catalog_products order by id')).rows,
   )
 
-  assert.deepEqual(seenByB.map((row) => row.id), [PRODUCT_A, PRODUCT_B])
-  assert.deepEqual(seenByA.map((row) => row.id), [PRODUCT_A, PRODUCT_A_INACTIVE, PRODUCT_B])
+  assert.deepEqual(baseByA.map((row) => row.id), [PRODUCT_A, PRODUCT_A_INACTIVE])
+  assert.equal(baseByA[0].cost_price, 60000)
+  assert.deepEqual(baseByB.map((row) => row.id), [PRODUCT_B])
+  assert.deepEqual(catalogByB.map((row) => row.id), [PRODUCT_A, PRODUCT_B])
 })
 
 test('el dueño edita su tienda, pero no la ajena ni puede cambiar owner_id o usar slugs inválidos', async () => {
@@ -403,6 +433,34 @@ test('el dueño gestiona solo sus egresos y no ve los ajenos', async () => {
   assert.equal(ownDelete.length, 1)
 })
 
+test('un dueño no puede mover categorías ni egresos a otra tienda ni crear tiendas para otro usuario', async () => {
+  await assert.rejects(
+    asUser(OWNER_A, () =>
+      db.query('update public.categories set store_id = $1 where id = $2', [STORE_B, CAT_A]),
+    ),
+    /row-level security/i,
+  )
+  await assert.rejects(
+    asUser(OWNER_A, () =>
+      db.query('update public.expenses set store_id = $1 where id = $2', [STORE_B, EXPENSE_A]),
+    ),
+    /row-level security/i,
+  )
+  await assert.rejects(
+    asUser(OWNER_A, () =>
+      db.query("insert into public.stores (owner_id, name, slug) values ($1, 'Tienda de B', 'tienda-de-b')", [
+        OWNER_B,
+      ]),
+    ),
+    /row-level security/i,
+  )
+
+  const category = await db.query('select store_id from public.categories where id = $1', [CAT_A])
+  const expense = await db.query('select store_id from public.expenses where id = $1', [EXPENSE_A])
+  assert.equal(category.rows[0].store_id, STORE_A)
+  assert.equal(expense.rows[0].store_id, STORE_A)
+})
+
 test('ventas y sale_items son solo lectura para el dueño y no aceptan escritura directa', async () => {
   const sales = await asUser(OWNER_A, async () => (await db.query('select id from public.sales')).rows)
   const items = await asUser(OWNER_A, async () =>
@@ -520,6 +578,44 @@ test('register_sale es idempotente con el mismo client_request_id', async () => 
 
   const { rows } = await db.query('select id from public.sales where client_request_id = $1', [requestId])
   assert.equal(rows.length, 1)
+})
+
+test('register_sale devuelve la venta original si se repite la clave con otro carrito', async () => {
+  const requestId = randomUUID()
+  const first = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 1 }],
+    requestId,
+  })
+  const replay = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A_INACTIVE, quantity: 1 }],
+    paymentMethod: 'tarjeta',
+    channel: 'whatsapp',
+    requestId,
+  })
+
+  assert.equal(replay.id, first.id)
+  assert.equal(replay.total, first.total)
+  assert.equal(replay.payment_method, 'efectivo')
+  assert.equal(await stockOf(PRODUCT_A), 9)
+  assert.equal(await stockOf(PRODUCT_A_INACTIVE), 5)
+})
+
+test('register_sale revierte todo si el total supera el máximo de integer', async () => {
+  await db.query('update public.products set sale_price = 2147483647 where id = $1', [PRODUCT_A])
+  const requestId = randomUUID()
+
+  await assert.rejects(
+    registerSale(OWNER_A, {
+      items: [{ product_id: PRODUCT_A, quantity: 2 }],
+      requestId,
+    }),
+    /supera el máximo permitido/i,
+  )
+
+  assert.equal(await stockOf(PRODUCT_A), 10)
+
+  const { rows } = await db.query('select id from public.sales where client_request_id = $1', [requestId])
+  assert.equal(rows.length, 0)
 })
 
 test('register_sale revierte todo si un producto no tiene stock suficiente', async () => {
