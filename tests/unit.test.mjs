@@ -28,6 +28,22 @@ import {
 import { buildProductMutation, getStockStatus } from '../src/lib/products.js'
 import { authErrorMessage } from '../src/lib/authMessages.js'
 import { createRequestId } from '../src/lib/ids.js'
+import {
+  buildDateRangeFilter,
+  getDateKeyInTimeZone,
+  getMonthBounds,
+  getPresetRange,
+  shiftDateKey,
+  zonedDayStartUtc,
+} from '../src/lib/periods.js'
+import {
+  getLowStockProducts,
+  mergeRecentMovements,
+  summarizeExpenses,
+  summarizeFinance,
+  summarizeSales,
+} from '../src/lib/finance.js'
+import { buildStorePublicUrl } from '../src/lib/store.js'
 
 const PRODUCT_A = {
   id: 'prod-a',
@@ -290,6 +306,184 @@ test('isValidWhatsapp acepta vacío o 8 a 15 dígitos', () => {
   assert.equal(isValidWhatsapp('1234567'), false)
   assert.equal(isValidWhatsapp('+595 981 123456'), false)
   assert.equal(isValidWhatsapp('1234567890123456'), false)
+})
+
+test('getDateKeyInTimeZone usa la fecha local de Asunción, no UTC', () => {
+  assert.equal(getDateKeyInTimeZone(new Date('2026-12-21T02:30:00.000Z')), '2026-12-20')
+  assert.equal(getDateKeyInTimeZone(new Date('2026-12-21T03:00:00.000Z')), '2026-12-21')
+  assert.equal(getDateKeyInTimeZone(new Date('2027-01-01T02:59:59.000Z')), '2026-12-31')
+})
+
+test('shiftDateKey y zonedDayStartUtc convierten medianoche local a UTC', () => {
+  assert.equal(shiftDateKey('2026-12-21', 1), '2026-12-22')
+  assert.equal(shiftDateKey('2026-12-31', 1), '2027-01-01')
+  assert.equal(shiftDateKey('2026-03-01', -1), '2026-02-28')
+  assert.equal(zonedDayStartUtc('2026-12-21').toISOString(), '2026-12-21T03:00:00.000Z')
+  assert.equal(zonedDayStartUtc('2027-01-01').toISOString(), '2027-01-01T03:00:00.000Z')
+  assert.throws(() => zonedDayStartUtc('2026-02-31'), /Fecha inválida/)
+})
+
+test('getPresetRange arma Hoy, 7 días, Este mes y Todo', () => {
+  const now = new Date('2026-12-21T03:30:00.000Z')
+  assert.deepEqual(getPresetRange('today', now), {
+    preset: 'today',
+    fromKey: '2026-12-21',
+    toKey: '2026-12-21',
+  })
+  assert.deepEqual(getPresetRange('7d', now), {
+    preset: '7d',
+    fromKey: '2026-12-15',
+    toKey: '2026-12-21',
+  })
+  assert.deepEqual(getPresetRange('month', now), {
+    preset: 'month',
+    fromKey: '2026-12-01',
+    toKey: '2026-12-21',
+  })
+  assert.deepEqual(getPresetRange('all', now), { preset: 'all', fromKey: '', toKey: '' })
+
+  assert.equal(getPresetRange('today', new Date('2026-12-21T02:30:00.000Z')).fromKey, '2026-12-20')
+})
+
+test('buildDateRangeFilter valida fechas y calcula límites UTC inclusivos por día local', () => {
+  const filter = buildDateRangeFilter('2026-12-01', '2026-12-21')
+  assert.equal(filter.error, '')
+  assert.equal(filter.gte, '2026-12-01T03:00:00.000Z')
+  assert.equal(filter.lt, '2026-12-22T03:00:00.000Z')
+
+  const open = buildDateRangeFilter('', '')
+  assert.equal(open.error, '')
+  assert.equal(open.gte, null)
+  assert.equal(open.lt, null)
+
+  assert.match(buildDateRangeFilter('2026-12-21', '2026-12-01').error, /posterior/i)
+  assert.match(buildDateRangeFilter('2026-02-31', '').error, /válida/i)
+  assert.match(buildDateRangeFilter('', '21-12-2026').error, /válida/i)
+})
+
+test('getMonthBounds devuelve el mes local completo en UTC', () => {
+  assert.deepEqual(getMonthBounds(new Date('2026-12-21T03:30:00.000Z')), {
+    todayKey: '2026-12-21',
+    monthKey: '2026-12',
+    startIso: '2026-12-01T03:00:00.000Z',
+    endIso: '2027-01-01T03:00:00.000Z',
+  })
+})
+
+test('summarizeFinance calcula KPIs de hoy y del mes con límites locales y ganancia neta real', () => {
+  const now = new Date('2026-12-21T15:00:00.000Z')
+  const sales = [
+    { total: 400000, total_cost: 250000, created_at: '2026-12-21T14:00:00.000Z' },
+    { total: 100000, total_cost: 60000, created_at: '2026-12-01T03:30:00.000Z' },
+    { total: 500000, total_cost: 200000, created_at: '2026-12-01T02:30:00.000Z' },
+  ]
+  const expenses = [
+    { amount: 20000, created_at: '2026-12-21T13:00:00.000Z' },
+    { amount: 30000, created_at: '2026-12-10T15:00:00.000Z' },
+    { amount: 99999, created_at: '2026-12-01T02:59:00.000Z' },
+  ]
+
+  const summary = summarizeFinance(sales, expenses, now)
+
+  assert.deepEqual(summary.day, {
+    salesTotal: 400000,
+    cogs: 250000,
+    expenses: 20000,
+    netProfit: 130000,
+    salesCount: 1,
+  })
+  assert.deepEqual(summary.month, {
+    salesTotal: 500000,
+    cogs: 310000,
+    expenses: 50000,
+    netProfit: 140000,
+    salesCount: 2,
+  })
+})
+
+test('summarizeFinance devuelve ceros sin movimientos y permite ganancia negativa', () => {
+  const now = new Date('2026-12-21T15:00:00.000Z')
+  assert.deepEqual(summarizeFinance([], [], now).month, {
+    salesTotal: 0,
+    cogs: 0,
+    expenses: 0,
+    netProfit: 0,
+    salesCount: 0,
+  })
+
+  const summary = summarizeFinance(
+    [{ total: 1000, total_cost: 800, created_at: '2026-12-21T14:00:00.000Z' }],
+    [{ amount: 500, created_at: '2026-12-21T14:00:00.000Z' }],
+    now,
+  )
+  assert.equal(summary.day.netProfit, -300)
+})
+
+test('summarizeSales y summarizeExpenses totalizan listados', () => {
+  const sales = [
+    { total: 400000, total_cost: 250000 },
+    { total: 100000, total_cost: 60000 },
+  ]
+  assert.deepEqual(summarizeSales(sales), {
+    total: 500000,
+    cogs: 310000,
+    grossProfit: 190000,
+    count: 2,
+  })
+  assert.deepEqual(summarizeSales([]), { total: 0, cogs: 0, grossProfit: 0, count: 0 })
+
+  assert.deepEqual(summarizeExpenses([{ amount: 20000 }, { amount: 30000 }]), {
+    total: 50000,
+    count: 2,
+  })
+  assert.deepEqual(summarizeExpenses([]), { total: 0, count: 0 })
+})
+
+test('mergeRecentMovements mezcla ventas y egresos por fecha descendente y corta el límite', () => {
+  const sales = [
+    { id: 's1', total: 100, created_at: '2026-12-21T10:00:00.000Z' },
+    { id: 's2', total: 200, created_at: '2026-12-21T14:00:00.000Z' },
+  ]
+  const expenses = [
+    { id: 'e1', amount: 50, created_at: '2026-12-21T12:00:00.000Z' },
+    { id: 'e2', amount: 70, created_at: '2026-12-20T12:00:00.000Z' },
+  ]
+
+  const movements = mergeRecentMovements(sales, expenses, 3)
+  assert.deepEqual(movements.map((movement) => `${movement.type}:${movement.id}`), [
+    'sale:s2',
+    'expense:e1',
+    'sale:s1',
+  ])
+  assert.equal(mergeRecentMovements(sales, expenses).length, 4)
+})
+
+test('getLowStockProducts prioriza agotados, incluye stock bajo y excluye inactivos o sanos', () => {
+  const products = [
+    { id: 'ok', name: 'Sano', stock: 10, min_stock: 2, active: true },
+    { id: 'low-b', name: 'Bajo B', stock: 3, min_stock: 3, active: true },
+    { id: 'out', name: 'Agotado', stock: 0, min_stock: 5, active: true },
+    { id: 'low-a', name: 'Bajo A', stock: 1, min_stock: 5, active: true },
+    { id: 'inactive', name: 'Inactivo', stock: 0, min_stock: 5, active: false },
+  ]
+
+  assert.deepEqual(getLowStockProducts(products).map((product) => product.id), [
+    'out',
+    'low-a',
+    'low-b',
+  ])
+  assert.deepEqual(getLowStockProducts([]), [])
+})
+
+test('buildStorePublicUrl arma el link público sin barras duplicadas', () => {
+  assert.equal(
+    buildStorePublicUrl('https://ignova.app/', 'bodega-dona-rosa'),
+    'https://ignova.app/tienda/bodega-dona-rosa',
+  )
+  assert.equal(
+    buildStorePublicUrl('http://localhost:5173', 'mi-tienda'),
+    'http://localhost:5173/tienda/mi-tienda',
+  )
 })
 
 test('getStockStatus clasifica agotado, stock bajo y disponible', () => {

@@ -78,3 +78,19 @@ Incluye:
 - Carrito adaptable: panel lateral en escritorio y modal con barra inferior en mobile.
 
 No incluye todavía historial de ventas, egresos, dashboard, configuración de la tienda, Storage ni storefront público (`/tienda/:slug` sigue como placeholder).
+
+## Fase 4
+
+Incluye:
+
+- **Dashboard (`/admin`):** KPIs del mes y de hoy (Ventas totales, Costo de mercadería, Egresos y Ganancia Neta Real), últimos movimientos mezclando ventas y egresos, y alertas de stock bajo/agotado.
+- **Ventas (`/admin/ventas`):** resumen del rango, filtros por fecha (Hoy, 7 días, Este mes, Todo o rango personalizado), listado adaptable y reapertura del ticket de cada venta.
+- **Egresos (`/admin/egresos`):** registro rápido con descripción, monto y categoría; filtro por fecha, resumen del rango y eliminación con confirmación.
+- **Configuración (`/admin/configuracion`):** edición de nombre, descripción, WhatsApp, dirección, horarios y color primario; botón para copiar el link público `/tienda/:slug` (el slug no se edita para no romper links compartidos).
+
+Fórmulas y criterios:
+
+- `Ganancia Neta Real = Ventas totales − Costo de mercadería − Egresos`. Los egresos son solo gastos operativos; el costo de mercadería sale de `sales.total_cost`.
+- Los límites de día y mes se calculan en `America/Asuncion` y se envían a Supabase como rangos UTC.
+- Los historiales muestran hasta 200 registros del rango; los totales corresponden a ese listado y se avisa en pantalla cuando se alcanza el límite.
+- El dashboard y los historiales leen `sales`, `expenses` y `products` bajo RLS; no requieren cambios en `supabase/schema.sql`.

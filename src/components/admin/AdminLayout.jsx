@@ -5,19 +5,25 @@ import {
   LogOut,
   Menu,
   Package,
+  ReceiptText,
+  Settings,
   ShoppingCart,
   Store,
   Tags,
+  Wallet,
   X,
 } from 'lucide-react'
 import { useAuth } from '../../context/auth'
 import Brand from '../ui/Brand'
 
 const NAV_ITEMS = [
-  { to: '/admin', label: 'Inicio', icon: LayoutDashboard, end: true },
+  { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/admin/pos', label: 'Punto de venta', icon: ShoppingCart },
+  { to: '/admin/ventas', label: 'Ventas', icon: ReceiptText },
   { to: '/admin/productos', label: 'Productos', icon: Package },
   { to: '/admin/categorias', label: 'Categorías', icon: Tags },
+  { to: '/admin/egresos', label: 'Egresos', icon: Wallet },
+  { to: '/admin/configuracion', label: 'Configuración', icon: Settings },
 ]
 
 function SidebarContent({ store, user, onClose, onSignOut, signingOut }) {
@@ -71,15 +77,6 @@ function SidebarContent({ store, user, onClose, onSignOut, signingOut }) {
             {label}
           </NavLink>
         ))}
-
-        <div className="mt-6 rounded-2xl border border-dashed border-slate-200 p-4">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-            Próximas fases
-          </p>
-          <p className="mt-2 text-xs leading-5 text-slate-500">
-            Ventas, egresos, dashboard y configuración de la tienda.
-          </p>
-        </div>
       </nav>
 
       <div className="border-t border-slate-100 p-4">

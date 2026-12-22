@@ -5,10 +5,13 @@ import AdminLayout from './components/admin/AdminLayout'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 import Onboarding from './pages/auth/Onboarding'
-import AdminHome from './pages/admin/AdminHome'
 import Categories from './pages/admin/Categories'
+import Dashboard from './pages/admin/Dashboard'
+import Expenses from './pages/admin/Expenses'
 import POS from './pages/admin/POS'
 import Products from './pages/admin/Products'
+import Sales from './pages/admin/Sales'
+import Settings from './pages/admin/Settings'
 import StorefrontPlaceholder from './pages/storefront/StorefrontPlaceholder'
 
 function NotFound() {
@@ -64,10 +67,13 @@ export default function App() {
           </RequireAuth>
         }
       >
-        <Route index element={<AdminHome />} />
+        <Route index element={<Dashboard />} />
         <Route path="pos" element={<POS />} />
+        <Route path="ventas" element={<Sales />} />
         <Route path="productos" element={<Products />} />
         <Route path="categorias" element={<Categories />} />
+        <Route path="egresos" element={<Expenses />} />
+        <Route path="configuracion" element={<Settings />} />
       </Route>
 
       <Route path="*" element={<NotFound />} />
