@@ -1,11 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { ImagePlus, LoaderCircle, Trash2 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import { buildProductMutation } from '../../lib/products'
 import { parseNonNegativeInt } from '../../lib/validation'
+import { compressImageFile, uploadProductImage, validateImageFile } from '../../lib/images'
 import Alert from '../ui/Alert'
 import Button from '../ui/Button'
 import Field from '../ui/Field'
 import Modal from '../ui/Modal'
+import ProductThumb from '../ui/ProductThumb'
 import { inputClass } from '../ui/formStyles'
 
 const MAX_INT = 2147483647
@@ -53,14 +56,96 @@ export default function ProductFormModal({
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
 
+  const [pendingImage, setPendingImage] = useState(null)
+  const [imageProcessing, setImageProcessing] = useState(false)
+  const [imageError, setImageError] = useState('')
+  const fileInputRef = useRef(null)
+  const imageJobRef = useRef(0)
+
+  useEffect(
+    () => () => {
+      imageJobRef.current += 1
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const previewUrl = pendingImage?.previewUrl
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl)
+    }
+  }, [pendingImage?.previewUrl])
+
   function updateField(field, value) {
     setValues((previous) => ({ ...previous, [field]: value }))
     setErrors((previous) => (previous[field] ? { ...previous, [field]: undefined } : previous))
+    setFormError('')
+  }
+
+  async function handleImageSelect(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    const validationError = validateImageFile(file)
+    if (validationError) {
+      setImageError(validationError)
+      return
+    }
+
+    setImageError('')
+    setFormError('')
+    const jobId = ++imageJobRef.current
+    const immediateUrl = URL.createObjectURL(file)
+    setPendingImage({
+      blob: null,
+      mimeType: file.type,
+      previewUrl: immediateUrl,
+      width: null,
+      height: null,
+    })
+    setImageProcessing(true)
+
+    try {
+      const compressed = await compressImageFile(file)
+      if (jobId !== imageJobRef.current) return
+      const compressedUrl = URL.createObjectURL(compressed.blob)
+      setPendingImage({
+        blob: compressed.blob,
+        mimeType: compressed.mimeType,
+        previewUrl: compressedUrl,
+        width: compressed.width,
+        height: compressed.height,
+      })
+    } catch (error) {
+      if (jobId !== imageJobRef.current) return
+      setPendingImage(null)
+      setImageError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'No se pudo procesar la imagen. Probá con otro archivo.',
+      )
+    } finally {
+      if (jobId === imageJobRef.current) setImageProcessing(false)
+    }
+  }
+
+  function handleRemoveImage() {
+    imageJobRef.current += 1
+    setPendingImage(null)
+    setImageProcessing(false)
+    setImageError('')
+    setValues((previous) => ({ ...previous, image_url: '' }))
+    if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
   async function handleSubmit(event) {
     event.preventDefault()
     if (saving) return
+    if (imageProcessing) {
+      setFormError('Esperá a que terminemos de procesar la imagen antes de guardar.')
+      return
+    }
 
     setFormError('')
     const nextErrors = {}
@@ -97,21 +182,45 @@ export default function ProductFormModal({
     setErrors({})
     setSaving(true)
 
-    const parsedValues = {
-      name: cleanName,
-      category_id: values.category_id || null,
-      sku: values.sku.trim() || null,
-      description: values.description.trim() || null,
-      cost_price: costPrice,
-      sale_price: salePrice,
-      stock,
-      min_stock: minStock,
-      image_url: values.image_url.trim() || null,
-      active: values.active,
-    }
-    const { payload, stockGuard } = buildProductMutation(product, parsedValues)
-
+    let uploadedImageUrl = null
     try {
+      if (pendingImage) {
+        if (!pendingImage.blob) {
+          setFormError('La imagen todavía no terminó de procesarse. Esperá un momento y volvé a intentar.')
+          return
+        }
+        try {
+          const uploaded = await uploadProductImage({
+            supabaseClient: supabase,
+            storeId,
+            blob: pendingImage.blob,
+            mimeType: pendingImage.mimeType,
+          })
+          uploadedImageUrl = uploaded.publicUrl
+          setPendingImage(null)
+          setValues((previous) => ({ ...previous, image_url: uploaded.publicUrl }))
+        } catch {
+          setFormError(
+            'No se pudo subir la imagen. Verificá tu conexión, que el bucket product-images esté configurado y que tu sesión siga activa.',
+          )
+          return
+        }
+      }
+
+      const parsedValues = {
+        name: cleanName,
+        category_id: values.category_id || null,
+        sku: values.sku.trim() || null,
+        description: values.description.trim() || null,
+        cost_price: costPrice,
+        sale_price: salePrice,
+        stock,
+        min_stock: minStock,
+        image_url: uploadedImageUrl ?? (values.image_url.trim() || null),
+        active: values.active,
+      }
+      const { payload, stockGuard } = buildProductMutation(product, parsedValues)
+
       let query
 
       if (product) {
@@ -310,9 +419,68 @@ export default function ProductFormModal({
         </div>
 
         <Field
-          label="URL de la imagen"
+          label="Imagen del producto"
+          htmlFor="product-image-file"
+          error={imageError}
+          hint="Subí una foto (JPG, PNG o WebP, máx. 15 MB). Se redimensiona a 1000 px y se comprime automáticamente antes de subirla."
+        >
+          <div className="space-y-3">
+            {pendingImage?.previewUrl || values.image_url.trim() ? (
+              <div className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <ProductThumb
+                  src={pendingImage?.previewUrl || values.image_url.trim()}
+                  alt="Vista previa de la imagen del producto"
+                  className="size-24"
+                />
+                <div className="min-w-0 flex-1 space-y-2">
+                  {imageProcessing ? (
+                    <p className="flex items-center gap-2 text-xs font-medium text-slate-600">
+                      <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+                      Procesando imagen...
+                    </p>
+                  ) : pendingImage?.blob ? (
+                    <p className="text-xs leading-5 text-slate-500">
+                      Imagen optimizada: {pendingImage.width} × {pendingImage.height} px ·{' '}
+                      {Math.max(1, Math.round(pendingImage.blob.size / 1024))} KB
+                    </p>
+                  ) : (
+                    <p className="text-xs leading-5 text-slate-500">
+                      {pendingImage ? 'Vista previa de la imagen.' : 'Imagen cargada por URL.'}
+                    </p>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleRemoveImage}
+                    disabled={saving}
+                  >
+                    <Trash2 aria-hidden="true" className="size-3.5" />
+                    Quitar imagen
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            <input
+              ref={fileInputRef}
+              id="product-image-file"
+              type="file"
+              accept="image/*"
+              onChange={handleImageSelect}
+              disabled={saving || imageProcessing}
+              className={`${inputClass} file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white disabled:cursor-not-allowed`}
+            />
+            <p className="flex items-center gap-1.5 text-xs text-slate-500">
+              <ImagePlus aria-hidden="true" className="size-3.5" />
+              Si subís un archivo, se usa esa imagen en lugar del link.
+            </p>
+          </div>
+        </Field>
+
+        <Field
+          label="URL de la imagen (opcional)"
           htmlFor="product-image-url"
-          hint="Opcional. Por ahora se carga como enlace; la subida de archivos llega en una fase posterior."
+          hint="También podés pegar un link público http:// o https://, o importarlo desde Excel."
         >
           <input
             id="product-image-url"

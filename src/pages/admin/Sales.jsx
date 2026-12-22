@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { LoaderCircle, ReceiptText, ShoppingCart } from 'lucide-react'
+import { Ban, LoaderCircle, ReceiptText, ShoppingCart } from 'lucide-react'
 import { useAuth } from '../../context/auth'
 import { supabase } from '../../lib/supabase'
 import {
@@ -15,9 +15,12 @@ import { summarizeSales } from '../../lib/finance'
 import { clipWithOverflow } from '../../lib/pagination'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
+import ConfirmDialog from '../../components/ui/ConfirmDialog'
+import Field from '../../components/ui/Field'
 import StatCard from '../../components/ui/StatCard'
 import DateRangeFilter from '../../components/admin/DateRangeFilter'
 import ReceiptModal from '../../components/admin/ReceiptModal'
+import { inputClass } from '../../components/ui/formStyles'
 
 const HISTORY_LIMIT = 200
 const LOAD_ERROR = 'No se pudieron cargar las ventas. Revisá tu conexión e intentá de nuevo.'
@@ -38,6 +41,10 @@ export default function Sales() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [viewingSale, setViewingSale] = useState(null)
+  const [voidingSale, setVoidingSale] = useState(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidBusy, setVoidBusy] = useState(false)
+  const [voidError, setVoidError] = useState('')
   const requestSeq = useRef(0)
 
   const range = useMemo(
@@ -55,7 +62,7 @@ export default function Sales() {
         let query = supabase
           .from('sales')
           .select(
-            'id,total,total_cost,payment_method,channel,customer_name,payment_reference,cash_received,created_at,sale_items(product_name,quantity,unit_price,unit_cost)',
+            'id,total,total_cost,discount_amount,payment_method,channel,customer_name,payment_reference,cash_received,status,voided_at,void_reason,created_at,sale_items(product_name,quantity,unit_price,unit_cost)',
           )
           .eq('store_id', store.id)
 
@@ -95,6 +102,53 @@ export default function Sales() {
   function handleRetry() {
     const filter = buildDateRangeFilter(filters.fromKey, filters.toKey)
     if (!filter.error) loadSales(filter)
+  }
+
+  function openVoidSale(sale) {
+    if (sale.status === 'voided') return
+    setVoidingSale(sale)
+    setVoidReason('')
+    setVoidError('')
+  }
+
+  function closeVoidSale() {
+    if (voidBusy) return
+    setVoidingSale(null)
+    setVoidReason('')
+    setVoidError('')
+  }
+
+  async function handleVoidSale() {
+    if (!voidingSale || voidBusy) return
+    setVoidBusy(true)
+    setVoidError('')
+
+    try {
+      const { error } = await supabase.rpc('void_sale', {
+        p_sale_id: voidingSale.id,
+        p_reason: voidReason.trim() || null,
+      })
+
+      if (error) {
+        if (error.code === '42501') {
+          setVoidError('La venta no existe o no tenés permiso para anularla.')
+        } else if (error.code === '22023' || error.code === 'P0001') {
+          setVoidError(error.message || 'No se pudo anular la venta.')
+        } else {
+          setVoidError('No se pudo anular la venta. Revisá tu conexión e intentá de nuevo.')
+        }
+        return
+      }
+
+      setVoidingSale(null)
+      setVoidReason('')
+      const filter = buildDateRangeFilter(filters.fromKey, filters.toKey)
+      if (!filter.error) await loadSales(filter)
+    } catch {
+      setVoidError('No se pudo anular la venta. Revisá tu conexión e intentá de nuevo.')
+    } finally {
+      setVoidBusy(false)
+    }
   }
 
   const summary = useMemo(() => summarizeSales(sales), [sales])
@@ -252,97 +306,159 @@ export default function Sales() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {sales.map((sale) => (
-                        <tr key={sale.id} className="transition hover:bg-slate-50/70">
-                          <td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500">
-                            {formatDateTime(sale.created_at)}
-                          </td>
-                          <td className="px-5 py-4">
-                            <p className="font-mono text-sm font-semibold text-slate-900">
-                              {saleCode(sale.id)}
-                            </p>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              {channelLabel(sale.channel)}
-                            </p>
-                          </td>
-                          <td className="px-5 py-4 text-slate-700">
-                            {sale.customer_name || 'Sin cliente'}
-                          </td>
-                          <td className="px-5 py-4">
-                            <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-                              {paymentLabel(sale.payment_method)}
-                            </span>
-                          </td>
-                          <td className="px-5 py-4 text-right tabular-nums text-slate-600">
-                            {saleUnits(sale)} u.
-                          </td>
-                          <td className="whitespace-nowrap px-5 py-4 text-right font-semibold tabular-nums text-slate-900">
-                            {formatGs(sale.total)}
-                          </td>
-                          <td className="px-5 py-4 text-right">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              aria-label={`Ver ticket ${saleCode(sale.id)}`}
-                              onClick={() => setViewingSale(sale)}
+                      {sales.map((sale) => {
+                        const isVoided = sale.status === 'voided'
+                        return (
+                          <tr key={sale.id} className="transition hover:bg-slate-50/70">
+                            <td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500">
+                              {formatDateTime(sale.created_at)}
+                            </td>
+                            <td className="px-5 py-4">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-mono text-sm font-semibold text-slate-900">
+                                  {saleCode(sale.id)}
+                                </p>
+                                {isVoided ? (
+                                  <span className="inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">
+                                    Anulada
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                {channelLabel(sale.channel)}
+                              </p>
+                              {isVoided && sale.void_reason ? (
+                                <p className="mt-0.5 max-w-[220px] truncate text-xs text-red-600">
+                                  Motivo: {sale.void_reason}
+                                </p>
+                              ) : null}
+                            </td>
+                            <td className="px-5 py-4 text-slate-700">
+                              {sale.customer_name || 'Sin cliente'}
+                            </td>
+                            <td className="px-5 py-4">
+                              <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+                                {paymentLabel(sale.payment_method)}
+                              </span>
+                            </td>
+                            <td className="px-5 py-4 text-right tabular-nums text-slate-600">
+                              {saleUnits(sale)} u.
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-5 py-4 text-right font-semibold tabular-nums ${
+                                isVoided ? 'text-slate-400 line-through' : 'text-slate-900'
+                              }`}
                             >
-                              <ReceiptText aria-hidden="true" className="size-3.5" />
-                              Ver ticket
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
+                              {formatGs(sale.total)}
+                            </td>
+                            <td className="px-5 py-4">
+                              <div className="flex items-center justify-end gap-1">
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  aria-label={`Ver ticket ${saleCode(sale.id)}`}
+                                  onClick={() => setViewingSale(sale)}
+                                >
+                                  <ReceiptText aria-hidden="true" className="size-3.5" />
+                                  Ver ticket
+                                </Button>
+                                {!isVoided ? (
+                                  <Button
+                                    variant="dangerGhost"
+                                    size="sm"
+                                    aria-label={`Anular venta ${saleCode(sale.id)}`}
+                                    onClick={() => openVoidSale(sale)}
+                                  >
+                                    <Ban aria-hidden="true" className="size-3.5" />
+                                    Anular venta
+                                  </Button>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
               </div>
 
               <ul className="space-y-3 md:hidden">
-                {sales.map((sale) => (
-                  <li
-                    key={sale.id}
-                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-mono text-sm font-semibold text-slate-900">
-                          {saleCode(sale.id)}
-                        </p>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          {formatDateTime(sale.created_at)}
+                {sales.map((sale) => {
+                  const isVoided = sale.status === 'voided'
+                  return (
+                    <li
+                      key={sale.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-mono text-sm font-semibold text-slate-900">
+                              {saleCode(sale.id)}
+                            </p>
+                            {isVoided ? (
+                              <span className="inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">
+                                Anulada
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            {formatDateTime(sale.created_at)}
+                          </p>
+                          {isVoided && sale.void_reason ? (
+                            <p className="mt-1 text-xs text-red-600">Motivo: {sale.void_reason}</p>
+                          ) : null}
+                        </div>
+                        <p
+                          className={`text-base font-semibold tabular-nums ${
+                            isVoided ? 'text-slate-400 line-through' : 'text-slate-900'
+                          }`}
+                        >
+                          {formatGs(sale.total)}
                         </p>
                       </div>
-                      <p className="text-base font-semibold tabular-nums text-slate-900">
-                        {formatGs(sale.total)}
-                      </p>
-                    </div>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-                        {paymentLabel(sale.payment_method)}
-                      </span>
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-                        {channelLabel(sale.channel)}
-                      </span>
-                      <span className="text-xs text-slate-500">{saleUnits(sale)} u.</span>
-                    </div>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+                          {paymentLabel(sale.payment_method)}
+                        </span>
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+                          {channelLabel(sale.channel)}
+                        </span>
+                        <span className="text-xs text-slate-500">{saleUnits(sale)} u.</span>
+                      </div>
 
-                    <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                      <p className="min-w-0 truncate text-sm text-slate-700">
-                        {sale.customer_name || 'Sin cliente'}
-                      </p>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        aria-label={`Ver ticket ${saleCode(sale.id)}`}
-                        onClick={() => setViewingSale(sale)}
-                      >
-                        <ReceiptText aria-hidden="true" className="size-3.5" />
-                        Ver ticket
-                      </Button>
-                    </div>
-                  </li>
-                ))}
+                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                        <p className="min-w-0 truncate text-sm text-slate-700">
+                          {sale.customer_name || 'Sin cliente'}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            aria-label={`Ver ticket ${saleCode(sale.id)}`}
+                            onClick={() => setViewingSale(sale)}
+                          >
+                            <ReceiptText aria-hidden="true" className="size-3.5" />
+                            Ver ticket
+                          </Button>
+                          {!isVoided ? (
+                            <Button
+                              variant="dangerGhost"
+                              size="icon"
+                              aria-label={`Anular venta ${saleCode(sale.id)}`}
+                              title="Anular venta"
+                              onClick={() => openVoidSale(sale)}
+                            >
+                              <Ban aria-hidden="true" className="size-4" />
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             </>
           )}
@@ -355,6 +471,40 @@ export default function Sales() {
         receipt={receipt}
         reopened
       />
+
+      <ConfirmDialog
+        open={Boolean(voidingSale)}
+        title={
+          voidingSale
+            ? `¿Anular la venta ${saleCode(voidingSale.id)}?`
+            : '¿Anular venta?'
+        }
+        description="La venta no se borra: queda marcada como anulada, deja de sumar en los totales y el stock de sus productos se repone automáticamente."
+        confirmLabel="Anular venta"
+        loading={voidBusy}
+        onClose={closeVoidSale}
+        onConfirm={handleVoidSale}
+      >
+        <div className="space-y-4">
+          {voidError ? <Alert tone="error">{voidError}</Alert> : null}
+          <Field
+            label="Motivo (opcional)"
+            htmlFor="void-sale-reason"
+            hint="Máximo 500 caracteres. Se guarda en la venta anulada."
+          >
+            <textarea
+              id="void-sale-reason"
+              rows={3}
+              value={voidReason}
+              onChange={(event) => setVoidReason(event.target.value)}
+              maxLength={500}
+              placeholder="Ej: Cliente desistió de la compra"
+              className={`${inputClass} resize-y`}
+              disabled={voidBusy}
+            />
+          </Field>
+        </div>
+      </ConfirmDialog>
     </div>
   )
 }

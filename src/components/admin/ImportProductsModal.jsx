@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import * as XLSX from 'xlsx'
 import { Download, LoaderCircle, Upload } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import {
@@ -39,10 +38,12 @@ export default function ImportProductsModal({ storeId, onClose, onImported }) {
   const invalidCount = entries.length - validEntries.length
   const busy = reading || importing
 
-  function handleDownloadTemplate() {
+  async function handleDownloadTemplate() {
     setError('')
     try {
-      XLSX.writeFile(createTemplateWorkbook(), 'plantilla_productos.xlsx')
+      const XLSX = await import('xlsx')
+      const workbook = await createTemplateWorkbook()
+      XLSX.writeFile(workbook, 'plantilla_productos.xlsx')
     } catch {
       setError('No se pudo generar la plantilla. Intentá de nuevo desde un navegador actualizado.')
     }
@@ -67,7 +68,7 @@ export default function ImportProductsModal({ storeId, onClose, onImported }) {
     setReading(true)
     try {
       const buffer = await file.arrayBuffer()
-      const rows = readImportFile(buffer)
+      const rows = await readImportFile(buffer)
       const parsed = validateImportRows(rows)
       if (parsed.length === 0) {
         setError('El archivo no tiene filas de productos con datos. Revisá la plantilla y volvé a intentar.')

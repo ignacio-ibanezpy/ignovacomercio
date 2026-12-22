@@ -1,6 +1,7 @@
 import { Minus, Plus, ShoppingCart, Trash2 } from 'lucide-react'
 import { formatGs } from '../../lib/format'
 import { CHANNEL_OPTIONS } from '../../lib/payments'
+import { DISCOUNT_MODES } from '../../lib/discounts'
 import Alert from '../ui/Alert'
 import Button from '../ui/Button'
 import Field from '../ui/Field'
@@ -12,6 +13,13 @@ export default function CartPanel({
   hideTitle = false,
   items,
   count,
+  subtotal,
+  discount,
+  discountMode,
+  discountValue,
+  discountError,
+  onDiscountModeChange,
+  onDiscountValueChange,
   total,
   customerName,
   onCustomerNameChange,
@@ -116,6 +124,61 @@ export default function CartPanel({
             ))}
           </ul>
 
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-3">
+              <label htmlFor={`${idPrefix}-discount`} className={`${labelClass} mb-0`}>
+                Descuento
+              </label>
+              <div
+                className="inline-flex rounded-lg bg-slate-100 p-0.5"
+                role="group"
+                aria-label="Tipo de descuento"
+              >
+                {DISCOUNT_MODES.map((mode) => (
+                  <button
+                    key={mode.value}
+                    type="button"
+                    aria-pressed={discountMode === mode.value}
+                    onClick={() => onDiscountModeChange(mode.value)}
+                    disabled={locked}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-slate-900 disabled:opacity-60 ${
+                      discountMode === mode.value
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              id={`${idPrefix}-discount`}
+              type="text"
+              inputMode={discountMode === 'percent' ? 'decimal' : 'numeric'}
+              value={discountValue}
+              onChange={(event) => onDiscountValueChange(event.target.value)}
+              placeholder={discountMode === 'percent' ? 'Ej: 10' : 'Ej: 15000'}
+              aria-invalid={Boolean(discountError)}
+              aria-describedby={discountError ? `${idPrefix}-discount-error` : undefined}
+              className={inputClass}
+              disabled={locked}
+            />
+            {discountError ? (
+              <p
+                id={`${idPrefix}-discount-error`}
+                role="alert"
+                className="mt-1.5 text-xs font-medium text-red-600"
+              >
+                {discountError}
+              </p>
+            ) : (
+              <p className="mt-1.5 text-xs leading-5 text-slate-500">
+                Opcional. Aplicá un monto fijo en Gs. o un porcentaje antes de cobrar.
+              </p>
+            )}
+          </div>
+
           <Field label="Cliente (opcional)" htmlFor={`${idPrefix}-customer`}>
             <input
               id={`${idPrefix}-customer`}
@@ -160,11 +223,23 @@ export default function CartPanel({
 
           {error ? <Alert tone="error">{error}</Alert> : null}
 
-          <div className="flex items-baseline justify-between gap-4 border-t border-slate-100 pt-4">
-            <span className="text-sm font-semibold text-slate-700">Total</span>
-            <span className="text-2xl font-bold tracking-tight tabular-nums text-slate-900">
-              {formatGs(total)}
-            </span>
+          <div className="space-y-1.5 border-t border-slate-100 pt-4">
+            <div className="flex items-center justify-between gap-4 text-sm text-slate-600">
+              <span>Subtotal</span>
+              <span className="tabular-nums">{formatGs(subtotal)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-4 text-sm text-slate-600">
+              <span>Descuento</span>
+              <span className="tabular-nums text-emerald-700">
+                {discount > 0 ? `- ${formatGs(discount)}` : formatGs(0)}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 pt-1">
+              <span className="text-sm font-semibold text-slate-700">Total a pagar</span>
+              <span className="text-2xl font-bold tracking-tight tabular-nums text-slate-900">
+                {formatGs(total)}
+              </span>
+            </div>
           </div>
 
           <Button

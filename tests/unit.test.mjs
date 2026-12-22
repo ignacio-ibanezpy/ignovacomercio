@@ -67,6 +67,15 @@ import {
   validateImportRows,
 } from '../src/lib/importProducts.js'
 import * as XLSX from 'xlsx'
+import { calculateDiscount } from '../src/lib/discounts.js'
+import {
+  MAX_IMAGE_INPUT_BYTES,
+  buildProductImagePath,
+  computeTargetSize,
+  uploadProductImage,
+  validateImageFile,
+} from '../src/lib/images.js'
+import { validateResetPassword } from '../src/lib/password.js'
 
 const PRODUCT_A = {
   id: 'prod-a',
@@ -210,6 +219,7 @@ test('buildSaleRequest envía solo id y cantidad, con null para cliente vacío',
     p_customer_name: 'Ana',
     p_payment_reference: '  Transferencia 00123  ',
     p_cash_received: null,
+    p_discount_amount: 0,
     p_client_request_id: requestId,
   })
   assert.equal('sale_price' in request.p_items[0], false)
@@ -227,6 +237,19 @@ test('buildSaleRequest envía solo id y cantidad, con null para cliente vacío',
   assert.equal(withoutCustomer.p_customer_name, null)
   assert.equal(withoutCustomer.p_payment_reference, null)
   assert.equal(withoutCustomer.p_cash_received, 250000)
+  assert.equal(withoutCustomer.p_discount_amount, 0)
+
+  const discounted = buildSaleRequest({
+    storeId: 'store-1',
+    items: cart,
+    customerName: '',
+    paymentMethod: 'efectivo',
+    channel: 'pos',
+    cashReceived: 180000,
+    discountAmount: 20000,
+    requestId,
+  })
+  assert.equal(discounted.p_discount_amount, 20000)
 })
 
 test('evaluateCash calcula vuelto, faltante y rechaza montos vacíos o negativos', () => {
@@ -669,6 +692,43 @@ test('mergeRecentMovements mezcla ventas y egresos por fecha descendente y corta
   assert.equal(mergeRecentMovements(sales, expenses).length, 4)
 })
 
+test('los resúmenes ignoran ventas anuladas', () => {
+  const now = new Date('2026-12-21T15:00:00.000Z')
+  const sales = [
+    {
+      id: 's1',
+      total: 100000,
+      total_cost: 60000,
+      status: 'completed',
+      created_at: '2026-12-21T14:00:00.000Z',
+    },
+    {
+      id: 's2',
+      total: 500000,
+      total_cost: 200000,
+      status: 'voided',
+      created_at: '2026-12-21T13:00:00.000Z',
+    },
+  ]
+
+  assert.deepEqual(summarizeFinance(sales, [], now).day, {
+    salesTotal: 100000,
+    cogs: 60000,
+    expenses: 0,
+    netProfit: 40000,
+    salesCount: 1,
+  })
+  assert.deepEqual(summarizeSales(sales), {
+    total: 100000,
+    cogs: 60000,
+    grossProfit: 40000,
+    count: 1,
+  })
+
+  const movements = mergeRecentMovements(sales, [], 10)
+  assert.deepEqual(movements.map((movement) => movement.id), ['s1'])
+})
+
 test('getLowStockProducts prioriza agotados, incluye stock bajo y excluye inactivos o sanos', () => {
   const products = [
     { id: 'ok', name: 'Sano', stock: 10, min_stock: 2, active: true },
@@ -797,7 +857,7 @@ const VALID_IMPORT_ROWS = [
   },
 ]
 
-test('plantilla de importación tiene columnas exactas y dos filas de ejemplo', () => {
+test('plantilla de importación tiene columnas exactas y dos filas de ejemplo', async () => {
   assert.deepEqual(IMPORT_COLUMNS, [
     'nombre',
     'categoria',
@@ -828,7 +888,7 @@ test('plantilla de importación tiene columnas exactas y dos filas de ejemplo', 
     },
   ])
 
-  const workbook = createTemplateWorkbook()
+  const workbook = await createTemplateWorkbook()
   const sheet = workbook.Sheets[workbook.SheetNames[0]]
   const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' })
   assert.deepEqual(rows, TEMPLATE_ROWS)
@@ -977,9 +1037,9 @@ test('validateImportRows rechaza precios que superan el máximo de integer', () 
   assert.match(entry.errors.join(' '), /precio/i)
 })
 
-test('readImportFile lee xlsx y csv, normaliza encabezados y conserva el número de fila', () => {
-  const buffer = XLSX.write(createTemplateWorkbook(), { type: 'array', bookType: 'xlsx' })
-  const xlsxRows = readImportFile(buffer)
+test('readImportFile lee xlsx y csv, normaliza encabezados y conserva el número de fila', async () => {
+  const buffer = XLSX.write(await createTemplateWorkbook(), { type: 'array', bookType: 'xlsx' })
+  const xlsxRows = await readImportFile(buffer)
   assert.equal(xlsxRows.length, 2)
   assert.equal(xlsxRows[0].__rowNumber, 2)
   assert.equal(xlsxRows[0].nombre, 'Remera básica negra')
@@ -989,10 +1049,137 @@ test('readImportFile lee xlsx y csv, normaliza encabezados y conserva el número
   const csv = new TextEncoder().encode(
     'Nombre,Categoría,Precio\nGorra,Ropa,50000\n\nRemera,Indumentaria,85000',
   )
-  const csvEntries = validateImportRows(readImportFile(csv.buffer))
+  const csvEntries = validateImportRows(await readImportFile(csv.buffer))
   assert.equal(csvEntries.length, 2)
   assert.equal(csvEntries[0].rowNumber, 2)
   assert.equal(csvEntries[0].values.nombre, 'Gorra')
   assert.equal(csvEntries[1].rowNumber, 4)
   assert.equal(csvEntries[1].values.precio, 85000)
+})
+
+test('calculateDiscount valida montos en guaraníes y porcentajes', () => {
+  assert.deepEqual(calculateDiscount(100000, 'amount', ''), {
+    valid: true,
+    discount: 0,
+    total: 100000,
+    error: '',
+  })
+  assert.deepEqual(calculateDiscount(100000, 'amount', '15000'), {
+    valid: true,
+    discount: 15000,
+    total: 85000,
+    error: '',
+  })
+  assert.deepEqual(calculateDiscount(100000, 'percent', '10'), {
+    valid: true,
+    discount: 10000,
+    total: 90000,
+    error: '',
+  })
+  assert.deepEqual(calculateDiscount(99999, 'percent', '12,5'), {
+    valid: true,
+    discount: 12500,
+    total: 87499,
+    error: '',
+  })
+  assert.deepEqual(calculateDiscount(100000, 'percent', '100'), {
+    valid: true,
+    discount: 100000,
+    total: 0,
+    error: '',
+  })
+
+  const tooMuch = calculateDiscount(100000, 'amount', '100001')
+  assert.equal(tooMuch.valid, false)
+  assert.equal(tooMuch.total, 100000)
+  assert.match(tooMuch.error, /superar el subtotal/i)
+
+  assert.equal(calculateDiscount(100000, 'amount', '-1').valid, false)
+  assert.equal(calculateDiscount(100000, 'amount', '10.5').valid, false)
+  assert.equal(calculateDiscount(100000, 'amount', '10.000').valid, false)
+  assert.equal(calculateDiscount(100000, 'amount', 'abc').valid, false)
+  assert.equal(calculateDiscount(100000, 'percent', '101').valid, false)
+  assert.equal(calculateDiscount(100000, 'percent', '-5').valid, false)
+  assert.equal(calculateDiscount(100000, 'percent', 'abc').valid, false)
+})
+
+test('validateImageFile acepta imágenes válidas y rechaza archivos inválidos o muy pesados', () => {
+  assert.equal(validateImageFile({ type: 'image/webp', size: 1024 }), '')
+  assert.equal(validateImageFile({ type: 'image/jpeg', size: MAX_IMAGE_INPUT_BYTES }), '')
+  assert.match(validateImageFile(null), /imagen/i)
+  assert.match(validateImageFile({ type: 'application/pdf', size: 1024 }), /imagen/i)
+  assert.match(validateImageFile({ type: 'image/png', size: 0 }), /vacía/i)
+  assert.match(
+    validateImageFile({ type: 'image/png', size: MAX_IMAGE_INPUT_BYTES + 1 }),
+    /15 MB/i,
+  )
+})
+
+test('computeTargetSize redimensiona manteniendo proporción sin agrandar imágenes chicas', () => {
+  assert.deepEqual(computeTargetSize(2000, 1000), { width: 1000, height: 500 })
+  assert.deepEqual(computeTargetSize(800, 600), { width: 800, height: 600 })
+  assert.deepEqual(computeTargetSize(3000, 4000, 1000), { width: 1000, height: 1333 })
+  assert.deepEqual(computeTargetSize(2000, 10), { width: 1000, height: 5 })
+})
+
+test('buildProductImagePath usa carpeta de tienda y extensión según el tipo', () => {
+  assert.equal(
+    buildProductImagePath('store-1', 'image/webp', 'abc-123'),
+    'store-1/abc-123.webp',
+  )
+  assert.equal(
+    buildProductImagePath('store-1', 'image/jpeg', 'abc-123'),
+    'store-1/abc-123.jpg',
+  )
+  assert.throws(() => buildProductImagePath('', 'image/webp', 'abc'), /tienda/i)
+  assert.equal(
+    buildProductImagePath('../otra', 'image/webp', 'abc',),
+    'otra/abc.webp',
+  )
+})
+
+test('uploadProductImage sube a product-images y devuelve la URL pública', async () => {
+  const calls = []
+  const blob = new Blob(['x'], { type: 'image/webp' })
+  const fakeClient = {
+    storage: {
+      from(bucket) {
+        return {
+          async upload(path, file, options) {
+            calls.push({ bucket, path, file, options })
+            return { error: null }
+          },
+          getPublicUrl(path) {
+            return { data: { publicUrl: `https://cdn.example.com/product-images/${path}` } }
+          },
+        }
+      },
+    },
+  }
+
+  const result = await uploadProductImage({
+    supabaseClient: fakeClient,
+    storeId: 'store-1',
+    blob,
+    mimeType: 'image/webp',
+    id: 'foto-1',
+  })
+
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].bucket, 'product-images')
+  assert.equal(calls[0].path, 'store-1/foto-1.webp')
+  assert.equal(calls[0].file, blob)
+  assert.equal(calls[0].options.contentType, 'image/webp')
+  assert.equal(calls[0].options.upsert, false)
+  assert.equal(
+    result.publicUrl,
+    'https://cdn.example.com/product-images/store-1/foto-1.webp',
+  )
+})
+
+test('validateResetPassword exige mínimo 6 caracteres y confirmación coincidente', () => {
+  assert.equal(validateResetPassword('nueva123', 'nueva123'), '')
+  assert.match(validateResetPassword('', ''), /nueva contraseña/i)
+  assert.match(validateResetPassword('12345', '12345'), /6 caracteres/i)
+  assert.match(validateResetPassword('nueva123', 'otra123'), /no coinciden/i)
 })

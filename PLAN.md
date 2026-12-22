@@ -87,3 +87,14 @@ docker compose up -d --force-recreate
 ```
 
 Abrir `http://192.168.100.201:8080`.
+
+## Bloque A — listo para producción
+
+- [x] Bucket público `product-images` y políticas RLS de Storage por carpeta `{store_id}/`.
+- [x] Subida de imágenes desde el formulario de producto con compresión Canvas (máx. 1000 px, WebP/JPEG 0.8), vista previa y campo URL opcional.
+- [x] Anulación de ventas con `void_sale`, motivo opcional, badge Anulada y reposición automática de stock.
+- [x] Ventas anuladas excluidas de Dashboard y resúmenes.
+- [x] Descuento en POS en Gs. o % con validación y reflejo en ticket.
+- [x] Recuperación de contraseña desde `/login` y ruta `/reset-password`.
+- [x] `public/_redirects` para Cloudflare Pages y carga dinámica de `xlsx`.
+- [x] Migración: `supabase/migrations/20261222_bloque_a_storage_anulacion_descuentos.sql`.

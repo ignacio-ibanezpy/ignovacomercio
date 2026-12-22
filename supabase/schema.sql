@@ -102,6 +102,15 @@ create table public.sales (
       cash_received is null
       or (payment_method = 'efectivo' and cash_received >= total)
     ),
+  status text not null default 'completed'
+    constraint sales_status_check check (status in ('completed', 'voided')),
+  voided_at timestamptz,
+  void_reason text
+    constraint sales_void_reason_check check (
+      void_reason is null or char_length(btrim(void_reason)) between 1 and 500
+    ),
+  discount_amount integer not null default 0
+    constraint sales_discount_amount_check check (discount_amount >= 0),
   client_request_id uuid not null,
   created_at timestamptz not null default now(),
   constraint sales_store_request_key unique (store_id, client_request_id)
@@ -422,15 +431,16 @@ to authenticated;
 -- Registra la venta, sus ítems y descuenta stock de forma atómica.
 --   * Solo authenticated; valida que auth.uid() sea dueño de p_store_id.
 --   * Ignora precios/costos/nombres enviados por el cliente: los lee de products.
---   * total = Σ(quantity × sale_price) y total_cost = Σ(quantity × cost_price);
---     ambos precios quedan como snapshot en sale_items.
+--   * subtotal = Σ(quantity × sale_price); total = subtotal - p_discount_amount;
+--     total_cost = Σ(quantity × cost_price). Los precios quedan como snapshot en sale_items.
+--   * p_discount_amount debe ser >= 0 y <= subtotal.
 --   * Efectivo: p_cash_received es opcional (null = pago exacto); si viene, debe
---     ser >= total. Para métodos que no son efectivo se guarda null.
+--     ser >= total final. Para métodos que no son efectivo se guarda null.
 --   * Agrupa productos repetidos y bloquea filas en orden estable (FOR UPDATE).
 --   * Si un producto falla, toda la operación se revierte.
 --   * Reintentos con el mismo p_client_request_id devuelven la venta ya creada,
 --     aunque el carrito enviado difiera (idempotencia por clave, no por payload).
---   * Los últimos dos parámetros tienen default para no romper clientes viejos.
+--   * Los últimos tres parámetros tienen default para no romper clientes viejos.
 
 create or replace function public.register_sale(
   p_store_id uuid,
@@ -440,7 +450,8 @@ create or replace function public.register_sale(
   p_customer_name text,
   p_client_request_id uuid,
   p_payment_reference text default null,
-  p_cash_received integer default null
+  p_cash_received integer default null,
+  p_discount_amount integer default 0
 )
 returns public.sales
 language plpgsql
@@ -454,10 +465,12 @@ declare
   v_customer_name text := nullif(btrim(coalesce(p_customer_name, '')), '');
   v_payment_reference text := nullif(btrim(coalesce(p_payment_reference, '')), '');
   v_cash_received integer := p_cash_received;
+  v_discount_amount integer := coalesce(p_discount_amount, 0);
   v_request_id uuid := coalesce(p_client_request_id, gen_random_uuid());
   v_sale public.sales;
   v_item record;
   v_product record;
+  v_subtotal bigint := 0;
   v_total bigint := 0;
   v_total_cost bigint := 0;
 begin
@@ -496,6 +509,11 @@ begin
 
   if v_cash_received is not null and v_cash_received < 0 then
     raise exception 'El monto abonado no puede ser negativo.'
+      using errcode = '22023';
+  end if;
+
+  if v_discount_amount < 0 then
+    raise exception 'El descuento no puede ser negativo.'
       using errcode = '22023';
   end if;
 
@@ -596,13 +614,20 @@ begin
       v_product.cost_price
     );
 
-    v_total := v_total + (v_product.sale_price::bigint * (v_item.quantity)::bigint);
+    v_subtotal := v_subtotal + (v_product.sale_price::bigint * (v_item.quantity)::bigint);
     v_total_cost := v_total_cost + (v_product.cost_price::bigint * (v_item.quantity)::bigint);
   end loop;
 
-  if v_total > 2147483647 or v_total_cost > 2147483647 then
+  if v_subtotal > 2147483647 or v_total_cost > 2147483647 then
     raise exception 'El total de la venta supera el máximo permitido.' using errcode = '22003';
   end if;
+
+  if v_discount_amount::bigint > v_subtotal then
+    raise exception 'El descuento no puede superar el subtotal.'
+      using errcode = '22023';
+  end if;
+
+  v_total := v_subtotal - v_discount_amount;
 
   -- Efectivo: sin monto informado se asume pago exacto; si se informa, debe cubrir el total.
   if v_payment_method = 'efectivo' then
@@ -618,6 +643,7 @@ begin
   update public.sales
     set total = v_total::integer,
         total_cost = v_total_cost::integer,
+        discount_amount = v_discount_amount,
         cash_received = v_cash_received
     where id = v_sale.id
     returning * into v_sale;
@@ -626,11 +652,157 @@ begin
 end;
 $$;
 
-revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) from public;
-revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) from anon;
-grant execute on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) to authenticated;
+revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer, integer) from public;
+revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer, integer) from anon;
+grant execute on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer, integer) to authenticated;
 
-comment on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) is
-  'Registra una venta, guarda referencia/abonado y descuenta stock atómicamente. Solo el dueño autenticado de la tienda puede ejecutarla.';
+comment on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer, integer) is
+  'Registra una venta con descuento opcional, guarda referencia/abonado y descuenta stock atómicamente. Solo el dueño autenticado de la tienda puede ejecutarla.';
+
+-- ---------------------------------------------------------------------------
+-- RPC: void_sale
+-- ---------------------------------------------------------------------------
+-- Anula una venta sin borrarla, repone el stock de sus ítems y guarda el motivo.
+-- Solo el dueño autenticado de la tienda puede anular; una venta anulada no se
+-- puede volver a anular (evita reponer stock dos veces).
+
+create or replace function public.void_sale(
+  p_sale_id uuid,
+  p_reason text default null
+)
+returns public.sales
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner_id uuid := auth.uid();
+  v_sale public.sales;
+  v_reason text := nullif(btrim(coalesce(p_reason, '')), '');
+  v_item record;
+begin
+  if v_owner_id is null then
+    raise exception 'Tenés que iniciar sesión para anular una venta.'
+      using errcode = '28000';
+  end if;
+
+  select s.*
+    into v_sale
+  from public.sales s
+  join public.stores st on st.id = s.store_id
+  where s.id = p_sale_id
+    and st.owner_id = v_owner_id
+  for update of s;
+
+  if not found then
+    raise exception 'La venta no existe o no tenés permiso para anularla.'
+      using errcode = '42501';
+  end if;
+
+  if v_sale.status <> 'completed' then
+    raise exception 'La venta ya fue anulada.'
+      using errcode = '22023';
+  end if;
+
+  if v_reason is not null and char_length(v_reason) > 500 then
+    raise exception 'El motivo de anulación no puede superar los 500 caracteres.'
+      using errcode = '22023';
+  end if;
+
+  -- Repone cantidades en orden estable de producto para evitar deadlocks.
+  for v_item in
+    select si.product_id, sum(si.quantity)::integer as quantity
+    from public.sale_items si
+    where si.sale_id = v_sale.id
+      and si.product_id is not null
+    group by si.product_id
+    order by si.product_id
+  loop
+    update public.products
+      set stock = stock + v_item.quantity
+      where id = v_item.product_id
+        and store_id = v_sale.store_id;
+  end loop;
+
+  update public.sales
+    set status = 'voided',
+        voided_at = now(),
+        void_reason = v_reason
+    where id = v_sale.id
+    returning * into v_sale;
+
+  return v_sale;
+end;
+$$;
+
+revoke all on function public.void_sale(uuid, text) from public;
+revoke all on function public.void_sale(uuid, text) from anon;
+grant execute on function public.void_sale(uuid, text) to authenticated;
+
+comment on function public.void_sale(uuid, text) is
+  'Anula una venta completada, repone stock y guarda motivo opcional. Solo el dueño autenticado de la tienda puede ejecutarla.';
+
+-- ---------------------------------------------------------------------------
+-- Storage: bucket público product-images
+-- ---------------------------------------------------------------------------
+-- Lectura pública para el storefront. Escritura solo para usuarios autenticados
+-- dentro de la carpeta {store_id}/ de una tienda propia.
+
+insert into storage.buckets (id, name, public)
+values ('product-images', 'product-images', true)
+on conflict (id) do update set public = excluded.public;
+
+drop policy if exists "product_images_select_public" on storage.objects;
+create policy "product_images_select_public"
+  on storage.objects for select
+  to public
+  using (bucket_id = 'product-images');
+
+drop policy if exists "product_images_insert_owner" on storage.objects;
+create policy "product_images_insert_owner"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'product-images'
+    and exists (
+      select 1 from public.stores s
+      where s.owner_id = auth.uid()
+        and s.id::text = (storage.foldername(storage.objects.name))[1]
+    )
+  );
+
+drop policy if exists "product_images_update_owner" on storage.objects;
+create policy "product_images_update_owner"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'product-images'
+    and exists (
+      select 1 from public.stores s
+      where s.owner_id = auth.uid()
+        and s.id::text = (storage.foldername(storage.objects.name))[1]
+    )
+  )
+  with check (
+    bucket_id = 'product-images'
+    and exists (
+      select 1 from public.stores s
+      where s.owner_id = auth.uid()
+        and s.id::text = (storage.foldername(storage.objects.name))[1]
+    )
+  );
+
+drop policy if exists "product_images_delete_owner" on storage.objects;
+create policy "product_images_delete_owner"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'product-images'
+    and exists (
+      select 1 from public.stores s
+      where s.owner_id = auth.uid()
+        and s.id::text = (storage.foldername(storage.objects.name))[1]
+    )
+  );
 
 commit;

@@ -4,6 +4,7 @@ import Brand from './components/ui/Brand'
 import AdminLayout from './components/admin/AdminLayout'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
+import ResetPassword from './pages/auth/ResetPassword'
 import Onboarding from './pages/auth/Onboarding'
 import Categories from './pages/admin/Categories'
 import Dashboard from './pages/admin/Dashboard'
@@ -47,6 +48,7 @@ export default function App() {
 
       <Route path="/login" element={<Login />} />
       <Route path="/registro" element={<Register />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
 
       <Route
         path="/admin/onboarding"

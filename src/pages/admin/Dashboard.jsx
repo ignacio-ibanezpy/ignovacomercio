@@ -101,6 +101,7 @@ export default function Dashboard() {
         .from('sales')
         .select('id,total,total_cost,created_at')
         .eq('store_id', store.id)
+        .eq('status', 'completed')
         .gte('created_at', bounds.startIso)
         .lt('created_at', bounds.endIso)
         .order('created_at', { ascending: false })
@@ -148,6 +149,7 @@ export default function Dashboard() {
           .from('sales')
           .select('id,total,payment_method,channel,customer_name,created_at')
           .eq('store_id', store.id)
+          .eq('status', 'completed')
           .order('created_at', { ascending: false })
           .limit(RECENT_MOVEMENTS_LIMIT),
         supabase

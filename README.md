@@ -148,3 +148,26 @@ docker compose up -d --force-recreate
 ```
 
 Luego abrir `http://192.168.100.201:8080`.
+
+## Bloque A — listo para producción
+
+### Migración SQL
+
+Ejecutar completa en el SQL Editor de Supabase:
+
+`supabase/migrations/20261222_bloque_a_storage_anulacion_descuentos.sql`
+
+Incluye:
+
+- Bucket público `product-images` con lectura pública y escritura limitada a la carpeta `{store_id}/` del dueño autenticado.
+- Columnas `status`, `voided_at`, `void_reason` y `discount_amount` en `sales`.
+- RPC `void_sale(p_sale_id, p_reason)` que anula una venta completada y repone el stock de sus ítems.
+- RPC `register_sale` de 9 parámetros con `p_discount_amount` opcional (default 0), validado contra el subtotal.
+
+### Funcionalidades
+
+- **Subida de imágenes:** en `/admin/productos` se puede subir una foto, verla en vista previa, quitarla o seguir usando una URL `image_url`. La imagen se redimensiona en el cliente a máximo 1000 px y se comprime a WebP/JPEG (calidad 0.8) antes de subirla a `product-images`.
+- **Anulación de ventas:** botón **Anular venta** en `/admin/ventas`, modal con motivo opcional, badge **Anulada** y reposición automática de stock. Las ventas anuladas no suman en Dashboard ni en resúmenes.
+- **Descuentos en POS:** control rápido en Gs. o %, con Subtotal, Descuento y Total a pagar en pantalla y en el ticket imprimible.
+- **Recuperación de contraseña:** enlace **¿Olvidaste tu contraseña?** en `/login` y ruta `/reset-password`.
+- **Cloudflare Pages:** `public/_redirects` contiene `/* /index.html 200`; `xlsx` se carga de forma dinámica solo al abrir la importación.

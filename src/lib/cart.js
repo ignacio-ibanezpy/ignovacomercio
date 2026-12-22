@@ -64,6 +64,7 @@ export function buildSaleRequest({
   channel,
   paymentReference = null,
   cashReceived = null,
+  discountAmount = 0,
   requestId,
 }) {
   return {
@@ -77,6 +78,7 @@ export function buildSaleRequest({
     p_customer_name: customerName.trim() || null,
     p_payment_reference: paymentReference,
     p_cash_received: cashReceived,
+    p_discount_amount: discountAmount,
     p_client_request_id: requestId,
   }
 }

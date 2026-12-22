@@ -44,6 +44,31 @@ const bootstrapSql = `
 
   grant usage on schema auth to anon, authenticated;
   grant execute on function auth.uid() to anon, authenticated;
+
+  create schema storage;
+  create table storage.buckets (
+    id text primary key,
+    name text not null,
+    public boolean not null default false
+  );
+  create table storage.objects (
+    id uuid primary key default gen_random_uuid(),
+    bucket_id text not null references storage.buckets (id),
+    name text not null,
+    owner uuid,
+    created_at timestamptz not null default now()
+  );
+  alter table storage.objects enable row level security;
+
+  create or replace function storage.foldername(name text)
+  returns text[]
+  language sql
+  immutable
+  as $$ select string_to_array(name, '/') $$;
+
+  grant usage on schema storage to anon, authenticated;
+  grant select on storage.buckets to anon, authenticated;
+  grant select, insert, update, delete on storage.objects to anon, authenticated;
 `
 
 async function resetSession() {
@@ -75,11 +100,12 @@ function registerSale(userId, payload) {
     requestId = null,
     paymentReference = null,
     cashReceived = null,
+    discountAmount = 0,
   } = payload
 
   return asUser(userId, async () => {
     const { rows } = await db.query(
-      `select * from public.register_sale($1::uuid, $2::jsonb, $3::text, $4::text, $5::text, $6::uuid, $7::text, $8::integer)`,
+      `select * from public.register_sale($1::uuid, $2::jsonb, $3::text, $4::text, $5::text, $6::uuid, $7::text, $8::integer, $9::integer)`,
       [
         storeId,
         JSON.stringify(items),
@@ -89,7 +115,18 @@ function registerSale(userId, payload) {
         requestId,
         paymentReference,
         cashReceived,
+        discountAmount,
       ],
+    )
+    return rows[0]
+  })
+}
+
+function voidSale(userId, saleId, reason = null) {
+  return asUser(userId, async () => {
+    const { rows } = await db.query(
+      'select * from public.void_sale($1::uuid, $2::text)',
+      [saleId, reason],
     )
     return rows[0]
   })
@@ -121,7 +158,8 @@ beforeEach(async () => {
       public.products,
       public.categories,
       public.stores,
-      auth.users
+      auth.users,
+      storage.objects
     cascade;
   `)
 
@@ -889,8 +927,10 @@ test('la migración de pagos se aplica sobre una base existente y mantiene regis
     from pg_proc
     where proname = 'register_sale' and pronamespace = 'public'::regnamespace
   `)
-  assert.equal(afterFunctions.length, 1)
-  assert.match(afterFunctions[0].args, /integer/)
+  // La base de pruebas ya trae la firma nueva de 9 parámetros; la migración agrega la de 8.
+  assert.equal(afterFunctions.length, 2)
+  const commaCounts = afterFunctions.map((row) => (row.args.match(/,/g) ?? []).length).sort()
+  assert.deepEqual(commaCounts, [7, 8])
 
   const { rows: columns } = await db.query(`
     select column_name
@@ -931,13 +971,271 @@ test('la migración de pagos se aplica sobre una base existente y mantiene regis
     /check constraint/i,
   )
 
+  const { rows: anonPrivileges } = await db.query(`
+    select
+      has_function_privilege(
+        'anon',
+        'public.register_sale(uuid,jsonb,text,text,text,uuid,text,integer)',
+        'EXECUTE'
+      ) as legacy_allowed,
+      has_function_privilege(
+        'anon',
+        'public.register_sale(uuid,jsonb,text,text,text,uuid,text,integer,integer)',
+        'EXECUTE'
+      ) as discount_allowed
+  `)
+  assert.equal(anonPrivileges[0].legacy_allowed, false)
+  assert.equal(anonPrivileges[0].discount_allowed, false)
+})
+
+test('register_sale valida y aplica descuentos sobre el subtotal', async () => {
+  const sale = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 2 }],
+    paymentMethod: 'efectivo',
+    cashReceived: 200000,
+    discountAmount: 30000,
+    requestId: randomUUID(),
+  })
+
+  assert.equal(sale.total, 170000)
+  assert.equal(sale.discount_amount, 30000)
+  assert.equal(sale.total_cost, 120000)
+  assert.equal(sale.cash_received, 200000)
+  assert.equal(await stockOf(PRODUCT_A), 8)
+
+  const { rows: beforeRows } = await db.query('select count(*)::int as count from public.sales')
+  const invalidCases = [
+    { discountAmount: -1, pattern: /descuento no puede ser negativo/i },
+    { discountAmount: 200001, pattern: /descuento no puede superar el subtotal/i },
+    {
+      discountAmount: 150000,
+      paymentMethod: 'efectivo',
+      cashReceived: 49999,
+      pattern: /no alcanza/i,
+    },
+  ]
+
+  for (const testCase of invalidCases) {
+    await assert.rejects(
+      registerSale(OWNER_A, {
+        items: [{ product_id: PRODUCT_A, quantity: 2 }],
+        paymentMethod: testCase.paymentMethod ?? 'tarjeta',
+        cashReceived: testCase.cashReceived ?? null,
+        discountAmount: testCase.discountAmount,
+        requestId: randomUUID(),
+      }),
+      testCase.pattern,
+    )
+  }
+
+  assert.equal(await stockOf(PRODUCT_A), 8)
+  const { rows: afterRows } = await db.query('select count(*)::int as count from public.sales')
+  assert.equal(afterRows[0].count, beforeRows[0].count)
+
+  const fullDiscount = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 1 }],
+    paymentMethod: 'tarjeta',
+    discountAmount: 100000,
+    requestId: randomUUID(),
+  })
+  assert.equal(fullDiscount.total, 0)
+  assert.equal(fullDiscount.discount_amount, 100000)
+})
+
+test('void_sale anula la venta, repone stock, guarda motivo y rechaza doble anulación', async () => {
+  const sale = await registerSale(OWNER_A, {
+    items: [
+      { product_id: PRODUCT_A, quantity: 2 },
+      { product_id: PRODUCT_A_INACTIVE, quantity: 1 },
+    ],
+    paymentMethod: 'tarjeta',
+    discountAmount: 10000,
+    requestId: randomUUID(),
+  })
+
+  assert.equal(sale.total, 240000)
+  assert.equal(await stockOf(PRODUCT_A), 8)
+  assert.equal(await stockOf(PRODUCT_A_INACTIVE), 4)
+
+  const voided = await voidSale(OWNER_A, sale.id, '  Cliente desistió  ')
+  assert.equal(voided.status, 'voided')
+  assert.equal(voided.void_reason, 'Cliente desistió')
+  assert.ok(voided.voided_at)
+  assert.equal(voided.total, 240000)
+  assert.equal(voided.discount_amount, 10000)
+  assert.equal(await stockOf(PRODUCT_A), 10)
+  assert.equal(await stockOf(PRODUCT_A_INACTIVE), 5)
+
+  await assert.rejects(voidSale(OWNER_A, sale.id, 'otra vez'), /ya fue anulada/i)
+  assert.equal(await stockOf(PRODUCT_A), 10)
+
+  await assert.rejects(voidSale(OWNER_B, sale.id, 'ajena'), /no existe o no tenés permiso/i)
+  assert.equal(await stockOf(PRODUCT_A), 10)
+
+  const otherSale = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 1 }],
+    requestId: randomUUID(),
+  })
+  await assert.rejects(voidSale(OWNER_A, otherSale.id, 'x'.repeat(501)), /500 caracteres/i)
+
+  const { rows } = await db.query('select status from public.sales where id = $1', [otherSale.id])
+  assert.equal(rows[0].status, 'completed')
+  assert.equal(await stockOf(PRODUCT_A), 9)
+
   await assert.rejects(
     asAnon(() =>
-      db.query(
-        `select * from public.register_sale($1::uuid, $2::jsonb, 'efectivo', 'pos', null, $3::uuid, 'x', null)`,
-        [STORE_A, JSON.stringify([{ product_id: PRODUCT_A, quantity: 1 }]), randomUUID()],
-      ),
+      db.query('select * from public.void_sale($1::uuid, $2::text)', [otherSale.id, 'x']),
     ),
     /permission denied/i,
   )
+})
+
+test('bucket product-images es público y las políticas limitan escritura a la carpeta de la tienda', async () => {
+  const { rows: buckets } = await db.query(
+    "select id, public from storage.buckets where id = 'product-images'",
+  )
+  assert.equal(buckets.length, 1)
+  assert.equal(buckets[0].public, true)
+
+  const inserted = await asUser(OWNER_A, async () =>
+    (
+      await db.query(
+        "insert into storage.objects (bucket_id, name) values ('product-images', $1) returning id, name",
+        [`${STORE_A}/foto.webp`],
+      )
+    ).rows,
+  )
+  assert.equal(inserted.length, 1)
+  assert.equal(inserted[0].name, `${STORE_A}/foto.webp`)
+
+  await assert.rejects(
+    asUser(OWNER_A, () =>
+      db.query(
+        "insert into storage.objects (bucket_id, name) values ('product-images', $1)",
+        [`${STORE_B}/intrusa.webp`],
+      ),
+    ),
+    /row-level security/i,
+  )
+  await assert.rejects(
+    asAnon(() =>
+      db.query(
+        "insert into storage.objects (bucket_id, name) values ('product-images', $1)",
+        [`${STORE_A}/anon.webp`],
+      ),
+    ),
+    /row-level security/i,
+  )
+
+  const anonVisible = await asAnon(async () =>
+    (
+      await db.query(
+        "select name from storage.objects where bucket_id = 'product-images' order by name",
+      )
+    ).rows,
+  )
+  assert.deepEqual(
+    anonVisible.map((row) => row.name),
+    [`${STORE_A}/foto.webp`],
+  )
+
+  const foreignUpdate = await asUser(OWNER_B, async () =>
+    (
+      await db.query('update storage.objects set name = $1 returning id', [
+        `${STORE_A}/hack.webp`,
+      ])
+    ).rows,
+  )
+  const foreignDelete = await asUser(OWNER_B, async () =>
+    (await db.query('delete from storage.objects returning id')).rows,
+  )
+  assert.equal(foreignUpdate.length, 0)
+  assert.equal(foreignDelete.length, 0)
+
+  const ownUpdate = await asUser(OWNER_A, async () =>
+    (
+      await db.query('update storage.objects set name = $1 returning name', [
+        `${STORE_A}/nueva.webp`,
+      ])
+    ).rows,
+  )
+  assert.equal(ownUpdate[0].name, `${STORE_A}/nueva.webp`)
+
+  const ownDelete = await asUser(OWNER_A, async () =>
+    (await db.query('delete from storage.objects returning id')).rows,
+  )
+  assert.equal(ownDelete.length, 1)
+})
+
+test('la migración del Bloque A se aplica sobre una base existente y es idempotente', async () => {
+  await db.exec(`
+    drop function if exists public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer, integer);
+    drop function if exists public.void_sale(uuid, text);
+    alter table public.sales drop column if exists status;
+    alter table public.sales drop column if exists voided_at;
+    alter table public.sales drop column if exists void_reason;
+    alter table public.sales drop column if exists discount_amount;
+  `)
+
+  const paymentMigrationSql = await readFile(
+    new URL('../supabase/migrations/20261221_payment_reference_cash_received.sql', import.meta.url),
+    'utf8',
+  )
+  await db.exec(paymentMigrationSql)
+
+  const bloqueASql = await readFile(
+    new URL(
+      '../supabase/migrations/20261222_bloque_a_storage_anulacion_descuentos.sql',
+      import.meta.url,
+    ),
+    'utf8',
+  )
+  await db.exec(bloqueASql)
+  await db.exec(bloqueASql)
+
+  const { rows: columns } = await db.query(`
+    select column_name
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'sales'
+      and column_name in ('status', 'voided_at', 'void_reason', 'discount_amount')
+    order by column_name
+  `)
+  assert.deepEqual(
+    columns.map((column) => column.column_name),
+    ['discount_amount', 'status', 'void_reason', 'voided_at'],
+  )
+
+  const { rows: existingSale } = await db.query(
+    'select status, discount_amount from public.sales where id = $1',
+    [SALE_A],
+  )
+  assert.equal(existingSale[0].status, 'completed')
+  assert.equal(existingSale[0].discount_amount, 0)
+
+  const { rows: functions } = await db.query(`
+    select proname, pg_get_function_identity_arguments(oid) as args
+    from pg_proc
+    where pronamespace = 'public'::regnamespace
+      and proname in ('register_sale', 'void_sale')
+  `)
+  assert.equal(functions.filter((row) => row.proname === 'register_sale').length, 1)
+  assert.equal(functions.filter((row) => row.proname === 'void_sale').length, 1)
+
+  const { rows: bucket } = await db.query(
+    "select public from storage.buckets where id = 'product-images'",
+  )
+  assert.equal(bucket[0].public, true)
+
+  const sale = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 1 }],
+    discountAmount: 1000,
+    requestId: randomUUID(),
+  })
+  assert.equal(sale.total, 99000)
+  assert.equal(sale.discount_amount, 1000)
+
+  const voided = await voidSale(OWNER_A, sale.id, 'prueba migración')
+  assert.equal(voided.status, 'voided')
+  assert.equal(await stockOf(PRODUCT_A), 10)
 })

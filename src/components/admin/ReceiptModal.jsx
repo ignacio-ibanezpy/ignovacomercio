@@ -13,9 +13,13 @@ export default function ReceiptModal({ open, onClose, receipt, reopened = false 
   if (!receipt) return null
 
   const { sale, items, store } = receipt
+  const total = Number(sale.total) || 0
+  const discount = Number(sale.discount_amount) || 0
+  const subtotal = total + discount
   const isCash = sale.payment_method === 'efectivo'
+  const isVoided = sale.status === 'voided'
   const cashPaid = isCash ? Number(sale.cash_received ?? sale.total) : null
-  const change = isCash ? Math.max(0, cashPaid - Number(sale.total)) : null
+  const change = isCash ? Math.max(0, cashPaid - total) : null
 
   return (
     <Modal
@@ -79,6 +83,15 @@ export default function ReceiptModal({ open, onClose, receipt, reopened = false 
           ) : null}
         </dl>
 
+        {isVoided ? (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-center text-[11px] leading-4 text-red-700">
+            <p className="font-bold uppercase tracking-wide">Venta anulada</p>
+            {sale.void_reason ? (
+              <p className="mt-0.5 font-medium">Motivo: {sale.void_reason}</p>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="my-3.5 border-t border-dashed border-slate-300" />
 
         <table className="w-full table-fixed text-xs">
@@ -119,13 +132,25 @@ export default function ReceiptModal({ open, onClose, receipt, reopened = false 
 
         <div className="my-3.5 border-t border-dashed border-slate-300" />
 
-        <div className="flex items-end justify-between gap-4">
-          <span className="pb-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">
-            Total
-          </span>
-          <span className="text-2xl font-bold leading-7 tracking-tight tabular-nums">
-            {formatGs(sale.total)}
-          </span>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-4 text-xs">
+            <span className="text-slate-500">Subtotal</span>
+            <span className="font-semibold tabular-nums">{formatGs(subtotal)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4 text-xs">
+            <span className="text-slate-500">Descuento</span>
+            <span className="font-semibold tabular-nums">
+              {discount > 0 ? `- ${formatGs(discount)}` : formatGs(0)}
+            </span>
+          </div>
+          <div className="flex items-end justify-between gap-4 pt-2">
+            <span className="pb-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">
+              Total a pagar
+            </span>
+            <span className="text-2xl font-bold leading-7 tracking-tight tabular-nums">
+              {formatGs(total)}
+            </span>
+          </div>
         </div>
 
         {isCash ? (

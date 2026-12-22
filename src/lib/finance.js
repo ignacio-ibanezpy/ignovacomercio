@@ -17,6 +17,7 @@ export function summarizeFinance(sales = [], expenses = [], now = new Date(), ti
   const month = emptyTotals()
 
   for (const sale of sales) {
+    if (sale.status === 'voided') continue
     const key = getDateKeyInTimeZone(new Date(sale.created_at), timeZone)
     if (getMonthKey(key) !== monthKey) continue
 
@@ -53,12 +54,15 @@ export function summarizeSales(sales = []) {
   let total = 0
   let cogs = 0
 
+  let count = 0
   for (const sale of sales) {
+    if (sale.status === 'voided') continue
     total += Number(sale.total) || 0
     cogs += Number(sale.total_cost) || 0
+    count += 1
   }
 
-  return { total, cogs, grossProfit: total - cogs, count: sales.length }
+  return { total, cogs, grossProfit: total - cogs, count }
 }
 
 export function summarizeExpenses(expenses = []) {
@@ -69,12 +73,14 @@ export function summarizeExpenses(expenses = []) {
 
 export function mergeRecentMovements(sales = [], expenses = [], limit = 6) {
   const movements = [
-    ...sales.map((sale) => ({
-      type: 'sale',
-      id: sale.id,
-      created_at: sale.created_at,
-      record: sale,
-    })),
+    ...sales
+      .filter((sale) => sale.status !== 'voided')
+      .map((sale) => ({
+        type: 'sale',
+        id: sale.id,
+        created_at: sale.created_at,
+        record: sale,
+      })),
     ...expenses.map((expense) => ({
       type: 'expense',
       id: expense.id,

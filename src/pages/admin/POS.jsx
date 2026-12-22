@@ -20,6 +20,7 @@ import {
 } from '../../lib/cart'
 import { formatGs } from '../../lib/format'
 import { createRequestId } from '../../lib/ids'
+import { calculateDiscount } from '../../lib/discounts'
 import {
   evaluateCash,
   getCashInputValue,
@@ -56,6 +57,8 @@ export default function POS() {
 
   const [cart, setCart] = useState([])
   const [customerName, setCustomerName] = useState('')
+  const [discountMode, setDiscountMode] = useState('amount')
+  const [discountValue, setDiscountValue] = useState('')
   const [paymentMethod, setPaymentMethod] = useState(DEFAULT_PAYMENT_METHOD)
   const [channel, setChannel] = useState(DEFAULT_CHANNEL)
   const [cashReceived, setCashReceived] = useState('')
@@ -147,7 +150,11 @@ export default function POS() {
     })
   }, [products, categoryFilter, search])
 
-  const total = cartTotal(cart)
+  const subtotal = cartTotal(cart)
+  const discountResult = calculateDiscount(subtotal, discountMode, discountValue)
+  const discountAmount = discountResult.discount
+  const discountError = discountResult.error
+  const total = discountResult.total
   const totalCount = cartCount(cart)
   const hasCatalogFilters = search.trim() !== '' || categoryFilter !== 'all'
   const locked = processing || pendingRetry
@@ -221,6 +228,18 @@ export default function POS() {
     setCustomerName(value)
   }
 
+  function handleDiscountModeChange(value) {
+    if (locked) return
+    setSaleError('')
+    setDiscountMode(value)
+  }
+
+  function handleDiscountValueChange(value) {
+    if (locked) return
+    setSaleError('')
+    setDiscountValue(value)
+  }
+
   function handlePaymentMethodChange(value) {
     if (locked) return
     setSaleError('')
@@ -283,7 +302,12 @@ export default function POS() {
     const checkoutCustomer = customerName
     const checkoutPayment = paymentMethod
     const checkoutChannel = channel
-    const checkoutTotal = cartTotal(checkoutCart)
+    const checkoutDiscount = calculateDiscount(cartTotal(checkoutCart), discountMode, discountValue)
+    if (!checkoutDiscount.valid) {
+      setSaleError(checkoutDiscount.error)
+      return
+    }
+    const checkoutTotal = checkoutDiscount.total
     const checkoutCashInput = getCashInputValue(checkoutTotal, cashReceived, cashTouched)
     const payment = validatePayment({
       paymentMethod: checkoutPayment,
@@ -311,6 +335,7 @@ export default function POS() {
         channel: checkoutChannel,
         paymentReference: payment.paymentReference,
         cashReceived: payment.cashReceived,
+        discountAmount: checkoutDiscount.discount,
       })
 
       if (checkoutRef.current.signature !== signature || !checkoutRef.current.requestId) {
@@ -330,6 +355,7 @@ export default function POS() {
         channel: checkoutChannel,
         paymentReference: payment.paymentReference,
         cashReceived: payment.cashReceived,
+        discountAmount: checkoutDiscount.discount,
         requestId: checkoutRef.current.requestId,
       })
 
@@ -381,6 +407,8 @@ export default function POS() {
       setMobileCartOpen(false)
       setCart([])
       setCustomerName('')
+      setDiscountMode('amount')
+      setDiscountValue('')
       setPaymentMethod(DEFAULT_PAYMENT_METHOD)
       setChannel(DEFAULT_CHANNEL)
       setCashReceived('')
@@ -423,6 +451,13 @@ export default function POS() {
   const cartPanelProps = {
     items: cart,
     count: totalCount,
+    subtotal,
+    discount: discountAmount,
+    discountMode,
+    discountValue,
+    discountError,
+    onDiscountModeChange: handleDiscountModeChange,
+    onDiscountValueChange: handleDiscountValueChange,
     total,
     customerName,
     onCustomerNameChange: handleCustomerNameChange,
@@ -435,7 +470,7 @@ export default function POS() {
     onCheckout: handleCheckout,
     processing,
     locked,
-    checkoutBlocked: Boolean(paymentCheck.error),
+    checkoutBlocked: Boolean(paymentCheck.error || discountError),
     error: saleError,
   }
 

@@ -1,5 +1,3 @@
-import * as XLSX from 'xlsx'
-
 export const IMPORT_COLUMNS = [
   'nombre',
   'categoria',
@@ -168,7 +166,8 @@ export function validateImportRows(rows) {
   return entries
 }
 
-export function readImportFile(arrayBuffer) {
+export async function readImportFile(arrayBuffer) {
+  const XLSX = await import('xlsx')
   const workbook = XLSX.read(arrayBuffer, { type: 'array' })
   const sheetName = workbook.SheetNames?.[0]
   const sheet = sheetName ? workbook.Sheets[sheetName] : null
@@ -238,7 +237,8 @@ export function buildImportSummary(importedCount, skippedCount) {
   return `${imported} ${importedLabel}, ${skipped} ${skippedLabel}`
 }
 
-export function createTemplateWorkbook() {
+export async function createTemplateWorkbook() {
+  const XLSX = await import('xlsx')
   const worksheet = XLSX.utils.aoa_to_sheet([
     IMPORT_COLUMNS,
     ...TEMPLATE_ROWS.map((row) => IMPORT_COLUMNS.map((column) => row[column] ?? '')),
