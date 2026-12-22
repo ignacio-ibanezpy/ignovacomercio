@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { LoaderCircle, Package, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { LoaderCircle, Package, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { useAuth } from '../../context/auth'
 import { supabase } from '../../lib/supabase'
 import { formatGs } from '../../lib/format'
@@ -10,6 +10,7 @@ import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import ProductThumb from '../../components/ui/ProductThumb'
 import StockBadge from '../../components/ui/StockBadge'
 import ProductFormModal from '../../components/admin/ProductFormModal'
+import ImportProductsModal from '../../components/admin/ImportProductsModal'
 import { inputClass } from '../../components/ui/formStyles'
 
 export default function Products() {
@@ -25,6 +26,7 @@ export default function Products() {
 
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState(null)
+  const [importOpen, setImportOpen] = useState(false)
 
   const [deleting, setDeleting] = useState(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
@@ -164,10 +166,16 @@ export default function Products() {
             en el punto de venta.
           </p>
         </div>
-        <Button onClick={openCreate} size="lg" className="shrink-0">
-          <Plus aria-hidden="true" className="size-4" />
-          Nuevo producto
-        </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Button variant="secondary" size="lg" onClick={() => setImportOpen(true)}>
+            <Upload aria-hidden="true" className="size-4" />
+            Importar Excel
+          </Button>
+          <Button onClick={openCreate} size="lg">
+            <Plus aria-hidden="true" className="size-4" />
+            Nuevo producto
+          </Button>
+        </div>
       </header>
 
       {!loading && !loadError && products.length > 0 ? (
@@ -462,6 +470,14 @@ export default function Products() {
           storeId={store.id}
           onClose={closeForm}
           onSaved={handleSaved}
+        />
+      ) : null}
+
+      {importOpen ? (
+        <ImportProductsModal
+          storeId={store.id}
+          onClose={() => setImportOpen(false)}
+          onImported={loadData}
         />
       ) : null}
 

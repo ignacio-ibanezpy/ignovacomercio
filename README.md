@@ -77,7 +77,7 @@ Incluye:
 - Ticket: modal con el detalle de la venta y estilos `@media print` para imprimir solo el comprobante (80 mm).
 - Carrito adaptable: panel lateral en escritorio y modal con barra inferior en mobile.
 
-No incluye todavía historial de ventas, egresos, dashboard, configuración de la tienda, Storage ni storefront público (`/tienda/:slug` sigue como placeholder).
+No incluye todavía historial de ventas, egresos, dashboard, configuración de la tienda ni Storage (el storefront público se implementó en la Fase 3).
 
 ## Fase 4
 
@@ -116,3 +116,35 @@ Esta iteración agrega a `sales` las columnas `payment_reference` (texto, nullab
 - **Tarjeta:** tipo Débito/Crédito y referencia opcional; se guarda como `Débito · 4821` o `Crédito`.
 - **QR:** N.º de operación opcional y aviso para verificar la acreditación.
 - **Comprobante:** rediseñado para impresión térmica de 80 mm o PDF; muestra encabezado del negocio, número legible, origen, pago, referencia, ítems con precio unitario/subtotal, total, abonado y vuelto. Al reabrirlo desde Ventas indica que es una venta ya registrada.
+
+## Fase 3: storefront público (`/tienda/:slug`)
+
+Incluye:
+
+- **Header del negocio:** nombre, descripción, logo por URL, dirección, horarios, color primario y acceso directo a WhatsApp.
+- **Catálogo público:** buscador por nombre/descripción, filtro por categorías y grilla de productos activos leída desde `catalog_products` (sin costos, stock mínimo ni SKU).
+- **Stock actualizado:** refresco automático cada 5 segundos, al enfocar la pestaña y suscripción Realtime a `catalog_products`; los productos con `stock <= 0` muestran el badge **Agotado** y no se pueden agregar. El carrito se sincroniza si cambia el stock o el precio.
+- **Carrito lateral (`CartDrawer`):** control de cantidades limitado al stock real, nombre opcional del cliente y total en guaraníes.
+- **Pedido por WhatsApp:** arma el mensaje formateado con ítems, cantidades, subtotales, total y cliente, y abre `wa.me`. El storefront no escribe ni registra ventas en Supabase.
+
+## Importación masiva desde Excel (`/admin/productos`)
+
+- Botón **Importar Excel** que abre un modal con descarga de `plantilla_productos.xlsx`, carga de archivos `.xlsx` o `.csv` y vista previa fila por fila antes de confirmar.
+- Columnas de la plantilla y del archivo: `nombre` (obligatoria, máx. 120), `categoria` (obligatoria; se crea automáticamente si no existe), `precio` (obligatoria, entero en Gs. ≥ 0, sin puntos ni símbolo), `costo` (opcional, entero ≥ 0, default 0), `stock` (opcional, entero ≥ 0, default 0), `descripcion` (opcional) e `imagen_url` (opcional, URL `http://` o `https://`).
+- La vista previa marca filas válidas y filas con error (nombre/categoría faltantes, precios inválidos, URL inválida, etc.).
+- Al confirmar, crea las categorías faltantes de la tienda y hace el insert masivo de los productos válidos. Muestra un resumen final del tipo `15 productos importados, 2 omitidos por error`.
+
+## Despliegue con Docker
+
+`docker-compose.yml` sirve `dist/` con Nginx en el puerto `8080` y `nginx.conf` usa `try_files $uri $uri/ /index.html;` para que funcionen las rutas SPA como `/tienda/:slug` y `/admin/*`.
+
+En el servidor `192.168.100.201`, desde la carpeta del proyecto:
+
+```bash
+git pull
+npm ci
+npm run build
+docker compose up -d --force-recreate
+```
+
+Luego abrir `http://192.168.100.201:8080`.

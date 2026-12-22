@@ -51,6 +51,22 @@ import {
   getCashInputValue,
   validatePayment,
 } from '../src/lib/payments.js'
+import {
+  buildWhatsAppOrderMessage,
+  buildWhatsAppOrderUrl,
+  filterCatalogProducts,
+} from '../src/lib/storefront.js'
+import {
+  IMPORT_COLUMNS,
+  TEMPLATE_ROWS,
+  buildImportSummary,
+  buildProductInsertPayload,
+  createTemplateWorkbook,
+  findMissingCategories,
+  readImportFile,
+  validateImportRows,
+} from '../src/lib/importProducts.js'
+import * as XLSX from 'xlsx'
 
 const PRODUCT_A = {
   id: 'prod-a',
@@ -689,4 +705,294 @@ test('getStockStatus clasifica agotado, stock bajo y disponible', () => {
   assert.equal(getStockStatus(6, 5), 'ok')
   assert.equal(getStockStatus(1, 0), 'ok')
   assert.equal(getStockStatus(0, 0), 'out')
+})
+
+const CATALOG_PRODUCTS = [
+  { id: 'p1', name: 'Remera Negra', description: 'Algodón', category_id: 'c1', sale_price: 85000, stock: 3 },
+  { id: 'p2', name: 'Gorra Clásica', description: 'Talle único', category_id: 'c2', sale_price: 50000, stock: 0 },
+  { id: 'p3', name: 'Pantalón Jean', description: 'Azul', category_id: 'c1', sale_price: 150000, stock: 2 },
+]
+
+test('filterCatalogProducts busca por nombre/descripción y filtra por categoría', () => {
+  assert.deepEqual(
+    filterCatalogProducts(CATALOG_PRODUCTS, { search: 'remera', categoryId: 'all' }).map((p) => p.id),
+    ['p1'],
+  )
+  assert.deepEqual(
+    filterCatalogProducts(CATALOG_PRODUCTS, { search: 'algodón', categoryId: 'all' }).map((p) => p.id),
+    ['p1'],
+  )
+  assert.deepEqual(
+    filterCatalogProducts(CATALOG_PRODUCTS, { search: '', categoryId: 'c1' }).map((p) => p.id),
+    ['p1', 'p3'],
+  )
+  assert.deepEqual(
+    filterCatalogProducts(CATALOG_PRODUCTS, { search: 'gorra', categoryId: 'c1' }),
+    [],
+  )
+  assert.equal(filterCatalogProducts(CATALOG_PRODUCTS, { search: '  ' }).length, 3)
+})
+
+test('buildWhatsAppOrderMessage arma el pedido con cantidades, precios y total', () => {
+  const message = buildWhatsAppOrderMessage({
+    storeName: 'Bodega Doña Rosa',
+    customerName: '  Ana  ',
+    items: [
+      { name: 'Remera Negra', sale_price: 85000, quantity: 2 },
+      { name: 'Gorra Clásica', sale_price: 50000, quantity: 1 },
+    ],
+    total: 220000,
+  })
+
+  assert.equal(
+    message,
+    [
+      'Hola Bodega Doña Rosa! Quiero hacer un pedido:',
+      '• 2 x Remera Negra — Gs. 170.000',
+      '• 1 x Gorra Clásica — Gs. 50.000',
+      '',
+      'Total: Gs. 220.000',
+      'Cliente: Ana',
+    ].join('\n'),
+  )
+
+  const withoutCustomer = buildWhatsAppOrderMessage({
+    storeName: 'Mi Tienda',
+    items: [{ name: 'Producto', sale_price: 1000, quantity: 1 }],
+    total: 1000,
+  })
+  assert.match(withoutCustomer, /^Hola Mi Tienda!/)
+  assert.doesNotMatch(withoutCustomer, /Cliente:/)
+})
+
+test('buildWhatsAppOrderUrl codifica el mensaje y rechaza teléfonos vacíos', () => {
+  const message = 'Hola & pedido\nTotal: Gs. 1.000'
+  const url = buildWhatsAppOrderUrl('+595 981 123-456', message)
+  assert.equal(
+    url,
+    `https://wa.me/595981123456?text=${encodeURIComponent(message)}`,
+  )
+  assert.equal(buildWhatsAppOrderUrl('', message), null)
+  assert.equal(buildWhatsAppOrderUrl('abc', message), null)
+})
+
+const VALID_IMPORT_ROWS = [
+  {
+    nombre: 'Remera básica negra',
+    categoria: 'Indumentaria',
+    precio: 85000,
+    costo: 45000,
+    stock: 20,
+    descripcion: 'Algodón 100%, talles S al XL',
+    imagen_url: 'https://ejemplo.com/remera.jpg',
+  },
+  {
+    nombre: 'Gorra clásica',
+    categoria: 'Accesorios',
+    precio: '50000',
+    costo: '',
+    stock: '',
+    descripcion: '',
+    imagen_url: '',
+  },
+]
+
+test('plantilla de importación tiene columnas exactas y dos filas de ejemplo', () => {
+  assert.deepEqual(IMPORT_COLUMNS, [
+    'nombre',
+    'categoria',
+    'precio',
+    'costo',
+    'stock',
+    'descripcion',
+    'imagen_url',
+  ])
+  assert.deepEqual(TEMPLATE_ROWS, [
+    {
+      nombre: 'Remera básica negra',
+      categoria: 'Indumentaria',
+      precio: 85000,
+      costo: 45000,
+      stock: 20,
+      descripcion: 'Algodón 100%, talles S al XL',
+      imagen_url: '',
+    },
+    {
+      nombre: 'Gorra clásica',
+      categoria: 'Accesorios',
+      precio: 50000,
+      costo: 25000,
+      stock: 15,
+      descripcion: 'Talle único ajustable',
+      imagen_url: '',
+    },
+  ])
+
+  const workbook = createTemplateWorkbook()
+  const sheet = workbook.Sheets[workbook.SheetNames[0]]
+  const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' })
+  assert.deepEqual(rows, TEMPLATE_ROWS)
+})
+
+test('validateImportRows acepta filas válidas y aplica defaults en opcionales', () => {
+  const entries = validateImportRows(VALID_IMPORT_ROWS)
+
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0].rowNumber, 2)
+  assert.equal(entries[0].valid, true)
+  assert.deepEqual(entries[0].values, {
+    nombre: 'Remera básica negra',
+    categoria: 'Indumentaria',
+    precio: 85000,
+    costo: 45000,
+    stock: 20,
+    descripcion: 'Algodón 100%, talles S al XL',
+    imagen_url: 'https://ejemplo.com/remera.jpg',
+  })
+  assert.equal(entries[1].rowNumber, 3)
+  assert.equal(entries[1].valid, true)
+  assert.deepEqual(entries[1].values, {
+    nombre: 'Gorra clásica',
+    categoria: 'Accesorios',
+    precio: 50000,
+    costo: 0,
+    stock: 0,
+    descripcion: '',
+    imagen_url: '',
+  })
+})
+
+test('validateImportRows marca errores de campos obligatorios y valores inválidos', () => {
+  const entries = validateImportRows([
+    { nombre: '', categoria: 'Ropa', precio: 1000 },
+    { nombre: 'Sin categoría', categoria: '   ', precio: 1000 },
+    { nombre: 'Precio negativo', categoria: 'Ropa', precio: -5 },
+    { nombre: 'Precio decimal', categoria: 'Ropa', precio: '10.5' },
+    { nombre: 'Precio con puntos', categoria: 'Ropa', precio: '85.000' },
+    { nombre: 'Precio texto', categoria: 'Ropa', precio: 'abc' },
+    { nombre: 'Costo negativo', categoria: 'Ropa', precio: 1000, costo: -1 },
+    { nombre: 'Stock decimal', categoria: 'Ropa', precio: 1000, stock: 1.5 },
+    { nombre: 'URL inválida', categoria: 'Ropa', precio: 1000, imagen_url: 'ftp://imagen.jpg' },
+    { nombre: 'URL sin protocolo', categoria: 'Ropa', precio: 1000, imagen_url: 'ejemplo.com/a.jpg' },
+    { nombre: 'x'.repeat(121), categoria: 'Ropa', precio: 1000 },
+    { nombre: 'Categoría larga', categoria: 'c'.repeat(81), precio: 1000 },
+  ])
+
+  assert.equal(entries.length, 12)
+  assert.ok(entries.every((entry) => entry.valid === false))
+  assert.match(entries[0].errors.join(' '), /nombre/i)
+  assert.match(entries[1].errors.join(' '), /categoría/i)
+  assert.match(entries[2].errors.join(' '), /precio/i)
+  assert.match(entries[3].errors.join(' '), /precio/i)
+  assert.match(entries[4].errors.join(' '), /precio/i)
+  assert.match(entries[5].errors.join(' '), /precio/i)
+  assert.match(entries[6].errors.join(' '), /costo/i)
+  assert.match(entries[7].errors.join(' '), /stock/i)
+  assert.match(entries[8].errors.join(' '), /imagen|URL/i)
+  assert.match(entries[9].errors.join(' '), /imagen|URL/i)
+  assert.match(entries[10].errors.join(' '), /120/)
+  assert.match(entries[11].errors.join(' '), /80/)
+})
+
+test('validateImportRows ignora filas vacías y normaliza encabezados con mayúsculas o espacios', () => {
+  const entries = validateImportRows([
+    { ' Nombre ': 'Remera', CATEGORIA: ' Ropa ', Precio: ' 85000 ', Costo: '45000', Stock: 10 },
+    { nombre: '   ', categoria: '', precio: '', costo: '', stock: '', descripcion: '', imagen_url: '' },
+  ])
+
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].rowNumber, 2)
+  assert.equal(entries[0].valid, true)
+  assert.equal(entries[0].values.nombre, 'Remera')
+  assert.equal(entries[0].values.categoria, 'Ropa')
+  assert.equal(entries[0].values.precio, 85000)
+  assert.equal(entries[0].values.costo, 45000)
+  assert.equal(entries[0].values.stock, 10)
+})
+
+test('findMissingCategories devuelve categorías nuevas sin duplicar por mayúsculas', () => {
+  const entries = [
+    { valid: true, values: { categoria: 'Indumentaria' } },
+    { valid: true, values: { categoria: 'indumentaria' } },
+    { valid: true, values: { categoria: 'Accesorios' } },
+    { valid: true, values: { categoria: 'Ropa' } },
+    { valid: false, values: { categoria: 'Ignorada' } },
+  ]
+
+  assert.deepEqual(
+    findMissingCategories(entries, [{ name: 'ropa' }]),
+    ['Indumentaria', 'Accesorios'],
+  )
+  assert.deepEqual(findMissingCategories([], []), [])
+})
+
+test('buildProductInsertPayload arma el producto para Supabase', () => {
+  const [entry] = validateImportRows([
+    {
+      nombre: '  Remera básica negra  ',
+      categoria: 'Indumentaria',
+      precio: 85000,
+      costo: 45000,
+      stock: 20,
+      descripcion: '  Algodón  ',
+      imagen_url: ' https://ejemplo.com/remera.jpg ',
+    },
+  ])
+
+  assert.deepEqual(
+    buildProductInsertPayload(entry, 'store-1', 'cat-1'),
+    {
+      store_id: 'store-1',
+      category_id: 'cat-1',
+      name: 'Remera básica negra',
+      description: 'Algodón',
+      cost_price: 45000,
+      sale_price: 85000,
+      stock: 20,
+      image_url: 'https://ejemplo.com/remera.jpg',
+      active: true,
+    },
+  )
+
+  const [minimal] = validateImportRows([
+    { nombre: 'Gorra', categoria: 'Accesorios', precio: 50000, descripcion: '', imagen_url: '' },
+  ])
+  assert.equal(buildProductInsertPayload(minimal, 'store-1', 'cat-2').description, null)
+  assert.equal(buildProductInsertPayload(minimal, 'store-1', 'cat-2').image_url, null)
+  assert.equal(buildProductInsertPayload(minimal, 'store-1', 'cat-2').cost_price, 0)
+  assert.equal(buildProductInsertPayload(minimal, 'store-1', 'cat-2').stock, 0)
+})
+
+test('buildImportSummary informa importados y omitidos con singular y plural', () => {
+  assert.equal(buildImportSummary(15, 2), '15 productos importados, 2 omitidos por error')
+  assert.equal(buildImportSummary(1, 1), '1 producto importado, 1 omitido por error')
+  assert.equal(buildImportSummary(0, 0), '0 productos importados, 0 omitidos por error')
+})
+
+test('validateImportRows rechaza precios que superan el máximo de integer', () => {
+  const [entry] = validateImportRows([
+    { nombre: 'Muy caro', categoria: 'Ropa', precio: 2147483648 },
+  ])
+  assert.equal(entry.valid, false)
+  assert.match(entry.errors.join(' '), /precio/i)
+})
+
+test('readImportFile lee xlsx y csv, normaliza encabezados y conserva el número de fila', () => {
+  const buffer = XLSX.write(createTemplateWorkbook(), { type: 'array', bookType: 'xlsx' })
+  const xlsxRows = readImportFile(buffer)
+  assert.equal(xlsxRows.length, 2)
+  assert.equal(xlsxRows[0].__rowNumber, 2)
+  assert.equal(xlsxRows[0].nombre, 'Remera básica negra')
+  assert.equal(xlsxRows[1].__rowNumber, 3)
+  assert.equal(xlsxRows[1].categoria, 'Accesorios')
+
+  const csv = new TextEncoder().encode(
+    'Nombre,Categoría,Precio\nGorra,Ropa,50000\n\nRemera,Indumentaria,85000',
+  )
+  const csvEntries = validateImportRows(readImportFile(csv.buffer))
+  assert.equal(csvEntries.length, 2)
+  assert.equal(csvEntries[0].rowNumber, 2)
+  assert.equal(csvEntries[0].values.nombre, 'Gorra')
+  assert.equal(csvEntries[1].rowNumber, 4)
+  assert.equal(csvEntries[1].values.precio, 85000)
 })

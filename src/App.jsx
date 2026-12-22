@@ -12,7 +12,7 @@ import POS from './pages/admin/POS'
 import Products from './pages/admin/Products'
 import Sales from './pages/admin/Sales'
 import Settings from './pages/admin/Settings'
-import StorefrontPlaceholder from './pages/storefront/StorefrontPlaceholder'
+import Storefront from './pages/storefront/Storefront'
 
 function NotFound() {
   return (
@@ -43,7 +43,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<Navigate to="/admin" replace />} />
-      <Route path="/tienda/:slug" element={<StorefrontPlaceholder />} />
+      <Route path="/tienda/:slug" element={<Storefront />} />
 
       <Route path="/login" element={<Login />} />
       <Route path="/registro" element={<Register />} />
