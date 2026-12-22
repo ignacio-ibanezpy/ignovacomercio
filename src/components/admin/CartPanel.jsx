@@ -1,21 +1,11 @@
 import { Minus, Plus, ShoppingCart, Trash2 } from 'lucide-react'
 import { formatGs } from '../../lib/format'
+import { CHANNEL_OPTIONS } from '../../lib/payments'
 import Alert from '../ui/Alert'
 import Button from '../ui/Button'
 import Field from '../ui/Field'
 import { inputClass, labelClass } from '../ui/formStyles'
-
-const PAYMENT_OPTIONS = [
-  { value: 'efectivo', label: 'Efectivo' },
-  { value: 'transferencia', label: 'Transferencia' },
-  { value: 'tarjeta', label: 'Tarjeta' },
-  { value: 'qr', label: 'QR' },
-]
-
-const CHANNEL_OPTIONS = [
-  { value: 'pos', label: 'POS' },
-  { value: 'whatsapp', label: 'WhatsApp' },
-]
+import PaymentSection from './PaymentSection'
 
 export default function CartPanel({
   idPrefix,
@@ -25,16 +15,16 @@ export default function CartPanel({
   total,
   customerName,
   onCustomerNameChange,
-  paymentMethod,
-  onPaymentMethodChange,
   channel,
   onChannelChange,
+  paymentProps,
   onIncrement,
   onDecrement,
   onRemove,
   onCheckout,
   processing,
   locked,
+  checkoutBlocked = false,
   error,
 }) {
   return (
@@ -140,7 +130,7 @@ export default function CartPanel({
           </Field>
 
           <fieldset>
-            <legend className={labelClass}>Canal de venta</legend>
+            <legend className={labelClass}>Origen de la venta</legend>
             <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
               {CHANNEL_OPTIONS.map((option) => (
                 <button
@@ -149,7 +139,7 @@ export default function CartPanel({
                   aria-pressed={channel === option.value}
                   onClick={() => onChannelChange(option.value)}
                   disabled={locked}
-                  className={`rounded-lg px-3 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-slate-900 disabled:opacity-60 ${
+                  className={`rounded-lg px-2 py-2 text-[13px] font-semibold leading-4 transition focus-visible:outline-2 focus-visible:outline-slate-900 disabled:opacity-60 ${
                     channel === option.value
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
@@ -159,29 +149,14 @@ export default function CartPanel({
                 </button>
               ))}
             </div>
+            <p className="mt-2 text-xs leading-5 text-slate-500">
+              {channel === 'whatsapp'
+                ? 'Sirve para registrar y descontar stock de un pedido ya cerrado por WhatsApp.'
+                : 'Venta cobrada en el mostrador.'}
+            </p>
           </fieldset>
 
-          <fieldset>
-            <legend className={labelClass}>Método de pago</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {PAYMENT_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={paymentMethod === option.value}
-                  onClick={() => onPaymentMethodChange(option.value)}
-                  disabled={locked}
-                  className={`rounded-xl border px-3 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-60 ${
-                    paymentMethod === option.value
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </fieldset>
+          <PaymentSection {...paymentProps} idPrefix={idPrefix} locked={locked} />
 
           {error ? <Alert tone="error">{error}</Alert> : null}
 
@@ -197,7 +172,7 @@ export default function CartPanel({
             size="lg"
             onClick={onCheckout}
             loading={processing}
-            disabled={processing}
+            disabled={processing || checkoutBlocked}
             className="w-full"
           >
             {processing ? 'Registrando venta...' : `Cobrar ${formatGs(total)}`}

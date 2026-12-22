@@ -44,7 +44,13 @@ import {
   summarizeSales,
 } from '../src/lib/finance.js'
 import { buildStorePublicUrl } from '../src/lib/store.js'
-import { fetchAllPages } from '../src/lib/pagination.js'
+import { clipWithOverflow, fetchAllPages } from '../src/lib/pagination.js'
+import {
+  buildPaymentReference,
+  evaluateCash,
+  getCashInputValue,
+  validatePayment,
+} from '../src/lib/payments.js'
 
 const PRODUCT_A = {
   id: 'prod-a',
@@ -77,8 +83,8 @@ test('etiquetas de pago, canal y código de venta', () => {
   assert.equal(paymentLabel('tarjeta'), 'Tarjeta')
   assert.equal(paymentLabel('qr'), 'QR')
   assert.equal(paymentLabel('otro'), 'otro')
-  assert.equal(channelLabel('pos'), 'POS')
-  assert.equal(channelLabel('whatsapp'), 'WhatsApp')
+  assert.equal(channelLabel('pos'), 'Mostrador (POS)')
+  assert.equal(channelLabel('whatsapp'), 'Pedido por WhatsApp')
   assert.equal(saleCode('a1b2c3d4-0000-4000-8000-000000000000'), '#A1B2C3D4')
 })
 
@@ -175,6 +181,8 @@ test('buildSaleRequest envía solo id y cantidad, con null para cliente vacío',
     customerName: '  Ana  ',
     paymentMethod: 'transferencia',
     channel: 'whatsapp',
+    paymentReference: '  Transferencia 00123  ',
+    cashReceived: null,
     requestId,
   })
 
@@ -184,6 +192,8 @@ test('buildSaleRequest envía solo id y cantidad, con null para cliente vacío',
     p_payment_method: 'transferencia',
     p_channel: 'whatsapp',
     p_customer_name: 'Ana',
+    p_payment_reference: '  Transferencia 00123  ',
+    p_cash_received: null,
     p_client_request_id: requestId,
   })
   assert.equal('sale_price' in request.p_items[0], false)
@@ -195,9 +205,116 @@ test('buildSaleRequest envía solo id y cantidad, con null para cliente vacío',
     customerName: '   ',
     paymentMethod: 'efectivo',
     channel: 'pos',
+    cashReceived: 250000,
     requestId,
   })
   assert.equal(withoutCustomer.p_customer_name, null)
+  assert.equal(withoutCustomer.p_payment_reference, null)
+  assert.equal(withoutCustomer.p_cash_received, 250000)
+})
+
+test('evaluateCash calcula vuelto, faltante y rechaza montos vacíos o negativos', () => {
+  assert.deepEqual(evaluateCash(150000, '200000'), {
+    valid: true,
+    received: 200000,
+    change: 50000,
+    missing: 0,
+    error: '',
+  })
+  assert.deepEqual(evaluateCash(150000, '150000'), {
+    valid: true,
+    received: 150000,
+    change: 0,
+    missing: 0,
+    error: '',
+  })
+
+  const short = evaluateCash(150000, '100000')
+  assert.equal(short.valid, false)
+  assert.equal(short.received, 100000)
+  assert.equal(short.change, null)
+  assert.equal(short.missing, 50000)
+  assert.equal(short.error, '')
+
+  assert.equal(evaluateCash(150000, '').valid, false)
+  assert.match(evaluateCash(150000, '').error, /Ingresá el monto/)
+  assert.equal(evaluateCash(150000, '-1').valid, false)
+  assert.equal(evaluateCash(150000, 'abc').valid, false)
+})
+
+test('getCashInputValue usa el total exacto hasta que el cajero edita el monto', () => {
+  assert.equal(getCashInputValue(150000, '', false), '150000')
+  assert.equal(getCashInputValue(150000, '200000', false), '150000')
+  assert.equal(getCashInputValue(150000, '200000', true), '200000')
+  assert.equal(getCashInputValue(150000, '', true), '')
+})
+
+test('buildPaymentReference arma la referencia según el método de pago', () => {
+  assert.equal(buildPaymentReference('efectivo', {}), null)
+  assert.equal(
+    buildPaymentReference('transferencia', { transferReference: '  00123 · Itaú  ' }),
+    '00123 · Itaú',
+  )
+  assert.equal(buildPaymentReference('transferencia', { transferReference: '   ' }), null)
+  assert.equal(buildPaymentReference('tarjeta', { cardType: 'debito', cardReference: '4821' }), 'Débito · 4821')
+  assert.equal(buildPaymentReference('tarjeta', { cardType: 'credito', cardReference: '  ' }), 'Crédito')
+  assert.equal(buildPaymentReference('qr', { qrReference: ' OP-99 ' }), 'OP-99')
+  assert.equal(buildPaymentReference('qr', {}), null)
+})
+
+test('validatePayment exige efectivo suficiente y limita la referencia a 120 caracteres', () => {
+  assert.deepEqual(
+    validatePayment({ paymentMethod: 'efectivo', total: 150000, cashReceivedValue: '200000' }),
+    { error: '', cashReceived: 200000, paymentReference: null },
+  )
+
+  const short = validatePayment({ paymentMethod: 'efectivo', total: 150000, cashReceivedValue: '100000' })
+  assert.match(short.error, /no alcanza/i)
+  assert.match(short.error, /50\.000/)
+  assert.equal(short.cashReceived, null)
+
+  const blank = validatePayment({ paymentMethod: 'efectivo', total: 150000, cashReceivedValue: '' })
+  assert.match(blank.error, /Ingresá el monto/)
+
+  assert.deepEqual(
+    validatePayment({
+      paymentMethod: 'tarjeta',
+      total: 150000,
+      cashReceivedValue: '999999',
+      cardType: 'credito',
+      cardReference: '4821',
+    }),
+    { error: '', cashReceived: null, paymentReference: 'Crédito · 4821' },
+  )
+
+  assert.deepEqual(
+    validatePayment({
+      paymentMethod: 'transferencia',
+      total: 150000,
+      transferReference: ' 00123 ',
+    }),
+    { error: '', cashReceived: null, paymentReference: '00123' },
+  )
+
+  const tooLong = validatePayment({
+    paymentMethod: 'qr',
+    total: 150000,
+    qrReference: 'x'.repeat(121),
+  })
+  assert.match(tooLong.error, /120 caracteres/i)
+  assert.equal(tooLong.paymentReference, null)
+})
+
+test('clipWithOverflow no marca truncamiento cuando hay exactamente el límite', () => {
+  const exact = clipWithOverflow(Array.from({ length: 200 }, (_, index) => index), 200)
+  assert.equal(exact.rows.length, 200)
+  assert.equal(exact.hasMore, false)
+
+  const overflow = clipWithOverflow(Array.from({ length: 201 }, (_, index) => index), 200)
+  assert.equal(overflow.rows.length, 200)
+  assert.equal(overflow.hasMore, true)
+
+  assert.deepEqual(clipWithOverflow([], 200), { rows: [], hasMore: false })
 })
 
 test('friendlySaleError muestra mensajes de negocio y oculta errores técnicos', () => {

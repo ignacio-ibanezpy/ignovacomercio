@@ -1,5 +1,11 @@
 export const SUPABASE_PAGE_SIZE = 1000
 
+// Recibe hasta limit + 1 filas: si vino una de más, hay más registros que los mostrados.
+export function clipWithOverflow(rows, limit) {
+  const list = rows ?? []
+  return { rows: list.slice(0, limit), hasMore: list.length > limit }
+}
+
 // PostgREST devuelve como máximo 1000 filas por request (db-max-rows de Supabase).
 // Itera con range() hasta recibir una página incompleta.
 export async function fetchAllPages(

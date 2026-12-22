@@ -73,12 +73,23 @@ function registerSale(userId, payload) {
     channel = 'pos',
     customerName = null,
     requestId = null,
+    paymentReference = null,
+    cashReceived = null,
   } = payload
 
   return asUser(userId, async () => {
     const { rows } = await db.query(
-      `select * from public.register_sale($1::uuid, $2::jsonb, $3::text, $4::text, $5::text, $6::uuid)`,
-      [storeId, JSON.stringify(items), paymentMethod, channel, customerName, requestId],
+      `select * from public.register_sale($1::uuid, $2::jsonb, $3::text, $4::text, $5::text, $6::uuid, $7::text, $8::integer)`,
+      [
+        storeId,
+        JSON.stringify(items),
+        paymentMethod,
+        channel,
+        customerName,
+        requestId,
+        paymentReference,
+        cashReceived,
+      ],
     )
     return rows[0]
   })
@@ -510,6 +521,7 @@ test('register_sale calcula totales con precios de la base, toma snapshots y des
     channel: 'whatsapp',
     customerName: '  Ana  ',
     requestId: randomUUID(),
+    paymentReference: '  Transferencia 00123  ',
   })
 
   assert.equal(sale.total, 250000)
@@ -517,6 +529,8 @@ test('register_sale calcula totales con precios de la base, toma snapshots y des
   assert.equal(sale.payment_method, 'transferencia')
   assert.equal(sale.channel, 'whatsapp')
   assert.equal(sale.customer_name, 'Ana')
+  assert.equal(sale.payment_reference, 'Transferencia 00123')
+  assert.equal(sale.cash_received, null)
   assert.equal(await stockOf(PRODUCT_A), 8)
   assert.equal(await stockOf(PRODUCT_A_INACTIVE), 4)
 
@@ -539,6 +553,36 @@ test('register_sale calcula totales con precios de la base, toma snapshots y des
       unit_cost: 30000,
     },
   ])
+
+  // Auditoría financiera: total y total_cost son exactamente la suma de los snapshots de sale_items.
+  const { rows: sums } = await db.query(
+    `select sum(quantity * unit_price)::int as total,
+            sum(quantity * unit_cost)::int as total_cost
+     from public.sale_items
+     where sale_id = $1`,
+    [sale.id],
+  )
+  assert.deepEqual(sums[0], { total: sale.total, total_cost: sale.total_cost })
+  assert.equal(sums[0].total, 2 * 100000 + 1 * 50000)
+  assert.equal(sums[0].total_cost, 2 * 60000 + 1 * 30000)
+
+  // Los snapshots no cambian si después se actualizan los precios del producto.
+  await db.query('update public.products set sale_price = 999999, cost_price = 888888 where id = $1', [
+    PRODUCT_A,
+  ])
+  const { rows: storedSale } = await db.query(
+    'select total, total_cost from public.sales where id = $1',
+    [sale.id],
+  )
+  const { rows: storedSums } = await db.query(
+    `select sum(quantity * unit_price)::int as total,
+            sum(quantity * unit_cost)::int as total_cost
+     from public.sale_items
+     where sale_id = $1`,
+    [sale.id],
+  )
+  assert.deepEqual(storedSale[0], { total: 250000, total_cost: 150000 })
+  assert.deepEqual(storedSums[0], storedSale[0])
 })
 
 test('register_sale agrupa líneas repetidas del mismo producto', async () => {
@@ -700,6 +744,86 @@ test('register_sale rechaza pagos, canales, carrito y cantidades inválidas sin 
   assert.equal(await stockOf(PRODUCT_A_INACTIVE), 5)
 })
 
+test('register_sale guarda abonado y referencia, y calcula el vuelto con el total', async () => {
+  const cashSale = await registerSale(OWNER_A, {
+    items: [
+      { product_id: PRODUCT_A, quantity: 1 },
+      { product_id: PRODUCT_A_INACTIVE, quantity: 2 },
+    ],
+    paymentMethod: 'efectivo',
+    cashReceived: 250000,
+    paymentReference: '  Recibo 001  ',
+    requestId: randomUUID(),
+  })
+
+  assert.equal(cashSale.total, 200000)
+  assert.equal(cashSale.total_cost, 120000)
+  assert.equal(cashSale.cash_received, 250000)
+  assert.equal(cashSale.cash_received - cashSale.total, 50000)
+  assert.equal(cashSale.payment_reference, 'Recibo 001')
+
+  const exactSale = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 1 }],
+    paymentMethod: 'efectivo',
+    requestId: randomUUID(),
+  })
+  assert.equal(exactSale.cash_received, exactSale.total)
+  assert.equal(exactSale.cash_received - exactSale.total, 0)
+
+  const cardSale = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A_INACTIVE, quantity: 1 }],
+    paymentMethod: 'tarjeta',
+    paymentReference: 'Crédito · 4821',
+    cashReceived: 999999,
+    channel: 'whatsapp',
+    requestId: randomUUID(),
+  })
+  assert.equal(cardSale.payment_reference, 'Crédito · 4821')
+  assert.equal(cardSale.cash_received, null)
+  assert.equal(cardSale.channel, 'whatsapp')
+})
+
+test('register_sale rechaza efectivo insuficiente, abonado negativo y referencias largas sin tocar stock', async () => {
+  const { rows: beforeRows } = await db.query('select count(*)::int as count from public.sales')
+  const invalidCases = [
+    {
+      items: [{ product_id: PRODUCT_A, quantity: 2 }],
+      paymentMethod: 'efectivo',
+      cashReceived: 150000,
+      pattern: /no alcanza/i,
+    },
+    {
+      items: [{ product_id: PRODUCT_A, quantity: 1 }],
+      paymentMethod: 'efectivo',
+      cashReceived: -1,
+      pattern: /negativo/i,
+    },
+    {
+      items: [{ product_id: PRODUCT_A, quantity: 1 }],
+      paymentMethod: 'transferencia',
+      paymentReference: 'x'.repeat(121),
+      pattern: /120 caracteres/i,
+    },
+  ]
+
+  for (const testCase of invalidCases) {
+    await assert.rejects(
+      registerSale(OWNER_A, {
+        items: testCase.items,
+        paymentMethod: testCase.paymentMethod,
+        cashReceived: testCase.cashReceived,
+        paymentReference: testCase.paymentReference,
+        requestId: randomUUID(),
+      }),
+      testCase.pattern,
+    )
+  }
+
+  assert.equal(await stockOf(PRODUCT_A), 10)
+  const { rows: afterRows } = await db.query('select count(*)::int as count from public.sales')
+  assert.equal(afterRows[0].count, beforeRows[0].count)
+})
+
 test('register_sale exige dueño de la tienda y no es ejecutable por anon', async () => {
   await assert.rejects(
     registerSale(OWNER_B, {
@@ -730,4 +854,43 @@ test('register_sale exige dueño de la tienda y no es ejecutable por anon', asyn
   )
 
   assert.equal(await stockOf(PRODUCT_A), 10)
+})
+
+test('la migración de pagos se aplica sobre una base existente y mantiene register_sale operativa', async () => {
+  const migrationSql = await readFile(
+    new URL('../supabase/migrations/20261221_payment_reference_cash_received.sql', import.meta.url),
+    'utf8',
+  )
+  await db.exec(migrationSql)
+
+  const { rows: columns } = await db.query(`
+    select column_name
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'sales'
+      and column_name in ('payment_reference', 'cash_received')
+    order by column_name
+  `)
+  assert.deepEqual(columns.map((column) => column.column_name), ['cash_received', 'payment_reference'])
+
+  const sale = await registerSale(OWNER_A, {
+    items: [{ product_id: PRODUCT_A, quantity: 1 }],
+    paymentMethod: 'efectivo',
+    cashReceived: 150000,
+    paymentReference: 'Recibo migrado',
+    requestId: randomUUID(),
+  })
+  assert.equal(sale.total, 100000)
+  assert.equal(sale.cash_received, 150000)
+  assert.equal(sale.payment_reference, 'Recibo migrado')
+
+  await assert.rejects(
+    asAnon(() =>
+      db.query(
+        `select * from public.register_sale($1::uuid, $2::jsonb, 'efectivo', 'pos', null, $3::uuid, 'x', null)`,
+        [STORE_A, JSON.stringify([{ product_id: PRODUCT_A, quantity: 1 }]), randomUUID()],
+      ),
+    ),
+    /permission denied/i,
+  )
 })

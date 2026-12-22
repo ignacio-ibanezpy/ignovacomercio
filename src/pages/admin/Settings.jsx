@@ -11,6 +11,13 @@ import Field from '../../components/ui/Field'
 import { inputClass } from '../../components/ui/formStyles'
 
 const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+const LIMITS = {
+  name: 120,
+  description: 500,
+  address: 200,
+  hours: 120,
+  whatsapp: 15,
+}
 
 function initialValues(store) {
   return {
@@ -54,6 +61,17 @@ export default function Settings() {
     setSuccessMessage('')
   }
 
+  function handleWhatsappChange(rawValue) {
+    const digits = rawValue.replace(/\D/g, '')
+    updateField('whatsapp', digits)
+    if (digits.length > LIMITS.whatsapp) {
+      setErrors((previous) => ({
+        ...previous,
+        whatsapp: `Usá como máximo ${LIMITS.whatsapp} dígitos, con código de país.`,
+      }))
+    }
+  }
+
   async function handleCopy() {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     setCopyError('')
@@ -77,13 +95,30 @@ export default function Settings() {
 
     const nextErrors = {}
     const cleanName = values.name.trim()
+    const cleanDescription = values.description.trim()
+    const cleanAddress = values.address.trim()
+    const cleanHours = values.hours.trim()
     const cleanWhatsapp = values.whatsapp.replace(/\D/g, '')
 
     if (!cleanName) nextErrors.name = 'Ingresá el nombre de la tienda.'
-    else if (cleanName.length > 120) nextErrors.name = 'Usá 120 caracteres como máximo.'
+    else if (cleanName.length > LIMITS.name) {
+      nextErrors.name = `Usá ${LIMITS.name} caracteres como máximo.`
+    }
 
-    if (!isValidWhatsapp(cleanWhatsapp)) {
+    if (cleanWhatsapp.length > LIMITS.whatsapp) {
+      nextErrors.whatsapp = `Usá como máximo ${LIMITS.whatsapp} dígitos, con código de país.`
+    } else if (!isValidWhatsapp(cleanWhatsapp)) {
       nextErrors.whatsapp = 'Ingresá entre 8 y 15 dígitos, sin + ni espacios. Ej: 595981123456.'
+    }
+
+    if (cleanDescription.length > LIMITS.description) {
+      nextErrors.description = `Usá ${LIMITS.description} caracteres como máximo.`
+    }
+    if (cleanAddress.length > LIMITS.address) {
+      nextErrors.address = `Usá ${LIMITS.address} caracteres como máximo.`
+    }
+    if (cleanHours.length > LIMITS.hours) {
+      nextErrors.hours = `Usá ${LIMITS.hours} caracteres como máximo.`
     }
 
     if (!COLOR_PATTERN.test(values.primary_color)) {
@@ -101,10 +136,10 @@ export default function Settings() {
     try {
       const payload = {
         name: cleanName,
-        description: values.description.trim() || null,
+        description: cleanDescription || null,
         whatsapp: cleanWhatsapp || null,
-        address: values.address.trim() || null,
-        hours: values.hours.trim() || null,
+        address: cleanAddress || null,
+        hours: cleanHours || null,
         primary_color: values.primary_color,
       }
 
@@ -187,7 +222,7 @@ export default function Settings() {
                   type="text"
                   value={values.name}
                   onChange={(event) => updateField('name', event.target.value)}
-                  maxLength={120}
+                  maxLength={LIMITS.name}
                   className={inputClass}
                   disabled={saving}
                 />
@@ -197,16 +232,14 @@ export default function Settings() {
                 label="WhatsApp"
                 htmlFor="settings-whatsapp"
                 error={errors.whatsapp}
-                hint="Solo dígitos con código de país. Ej: 595981123456"
+                hint="Solo dígitos con código de país, entre 8 y 15. Ej: 595981123456"
               >
                 <input
                   id="settings-whatsapp"
                   type="tel"
                   inputMode="numeric"
                   value={values.whatsapp}
-                  onChange={(event) =>
-                    updateField('whatsapp', event.target.value.replace(/\D/g, '').slice(0, 15))
-                  }
+                  onChange={(event) => handleWhatsappChange(event.target.value)}
                   placeholder="595981123456"
                   className={inputClass}
                   disabled={saving}
@@ -214,38 +247,56 @@ export default function Settings() {
               </Field>
             </div>
 
-            <Field label="Descripción" htmlFor="settings-description">
+            <Field
+              label="Descripción"
+              htmlFor="settings-description"
+              error={errors.description}
+              hint={`Máximo ${LIMITS.description} caracteres · ${values.description.length}/${LIMITS.description}`}
+            >
               <textarea
                 id="settings-description"
                 rows={3}
                 value={values.description}
                 onChange={(event) => updateField('description', event.target.value)}
                 placeholder="Contá en pocas líneas qué vendés."
+                maxLength={LIMITS.description}
                 className={`${inputClass} resize-y`}
                 disabled={saving}
               />
             </Field>
 
             <div className="grid gap-5 sm:grid-cols-2">
-              <Field label="Dirección" htmlFor="settings-address">
+              <Field
+                label="Dirección"
+                htmlFor="settings-address"
+                error={errors.address}
+                hint={`Máximo ${LIMITS.address} caracteres · ${values.address.length}/${LIMITS.address}`}
+              >
                 <input
                   id="settings-address"
                   type="text"
                   value={values.address}
                   onChange={(event) => updateField('address', event.target.value)}
                   placeholder="Ej: Av. Mariscal López 1234, Asunción"
+                  maxLength={LIMITS.address}
                   className={inputClass}
                   disabled={saving}
                 />
               </Field>
 
-              <Field label="Horarios" htmlFor="settings-hours">
+              <Field
+                label="Horarios"
+                htmlFor="settings-hours"
+                error={errors.hours}
+                hint={`Máximo ${LIMITS.hours} caracteres · ${values.hours.length}/${LIMITS.hours}`}
+              >
                 <input
                   id="settings-hours"
                   type="text"
                   value={values.hours}
                   onChange={(event) => updateField('hours', event.target.value)}
                   placeholder="Ej: Lun a sáb, 8:00 a 20:00"
+                  maxLength={LIMITS.hours}
                   className={inputClass}
                   disabled={saving}
                 />

@@ -12,6 +12,7 @@ import {
 } from '../../lib/format'
 import { buildDateRangeFilter, getPresetRange } from '../../lib/periods'
 import { summarizeSales } from '../../lib/finance'
+import { clipWithOverflow } from '../../lib/pagination'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
 import StatCard from '../../components/ui/StatCard'
@@ -33,6 +34,7 @@ export default function Sales() {
   const { store } = useAuth()
   const [filters, setFilters] = useState(() => getPresetRange('month'))
   const [sales, setSales] = useState([])
+  const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [viewingSale, setViewingSale] = useState(null)
@@ -53,7 +55,7 @@ export default function Sales() {
         let query = supabase
           .from('sales')
           .select(
-            'id,total,total_cost,payment_method,channel,customer_name,created_at,sale_items(product_name,quantity,unit_price,unit_cost)',
+            'id,total,total_cost,payment_method,channel,customer_name,payment_reference,cash_received,created_at,sale_items(product_name,quantity,unit_price,unit_cost)',
           )
           .eq('store_id', store.id)
 
@@ -62,14 +64,16 @@ export default function Sales() {
 
         const { data, error } = await query
           .order('created_at', { ascending: false })
-          .limit(HISTORY_LIMIT)
+          .limit(HISTORY_LIMIT + 1)
 
         if (seq !== requestSeq.current) return
         if (error) {
           setLoadError(LOAD_ERROR)
           return
         }
-        setSales(data ?? [])
+        const clipped = clipWithOverflow(data, HISTORY_LIMIT)
+        setSales(clipped.rows)
+        setHasMore(clipped.hasMore)
       } catch {
         if (seq === requestSeq.current) setLoadError(LOAD_ERROR)
       } finally {
@@ -94,7 +98,7 @@ export default function Sales() {
   }
 
   const summary = useMemo(() => summarizeSales(sales), [sales])
-  const truncated = sales.length >= HISTORY_LIMIT
+  const truncated = hasMore
 
   const receipt = viewingSale
     ? {
@@ -349,6 +353,7 @@ export default function Sales() {
         open={Boolean(viewingSale)}
         onClose={() => setViewingSale(null)}
         receipt={receipt}
+        reopened
       />
     </div>
   )

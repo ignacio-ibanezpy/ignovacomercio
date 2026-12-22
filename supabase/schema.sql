@@ -18,6 +18,8 @@
 --     p_channel: 'pos',
 --     p_customer_name: null,
 --     p_client_request_id: crypto.randomUUID(),
+--     p_payment_reference: null,   // ej: 'Transferencia 00123', 'Débito · 4821'
+--     p_cash_received: 250000,     // solo efectivo; null = pago exacto
 --   })
 
 begin;
@@ -91,6 +93,12 @@ create table public.sales (
     constraint sales_customer_name_check check (
       customer_name is null or char_length(btrim(customer_name)) between 1 and 120
     ),
+  payment_reference text
+    constraint sales_payment_reference_check check (
+      payment_reference is null or char_length(btrim(payment_reference)) between 1 and 120
+    ),
+  cash_received integer
+    constraint sales_cash_received_check check (cash_received is null or cash_received >= 0),
   client_request_id uuid not null,
   created_at timestamptz not null default now(),
   constraint sales_store_request_key unique (store_id, client_request_id)
@@ -411,10 +419,15 @@ to authenticated;
 -- Registra la venta, sus ítems y descuenta stock de forma atómica.
 --   * Solo authenticated; valida que auth.uid() sea dueño de p_store_id.
 --   * Ignora precios/costos/nombres enviados por el cliente: los lee de products.
+--   * total = Σ(quantity × sale_price) y total_cost = Σ(quantity × cost_price);
+--     ambos precios quedan como snapshot en sale_items.
+--   * Efectivo: p_cash_received es opcional (null = pago exacto); si viene, debe
+--     ser >= total. Para métodos que no son efectivo se guarda null.
 --   * Agrupa productos repetidos y bloquea filas en orden estable (FOR UPDATE).
 --   * Si un producto falla, toda la operación se revierte.
 --   * Reintentos con el mismo p_client_request_id devuelven la venta ya creada,
 --     aunque el carrito enviado difiera (idempotencia por clave, no por payload).
+--   * Los últimos dos parámetros tienen default para no romper clientes viejos.
 
 create or replace function public.register_sale(
   p_store_id uuid,
@@ -422,7 +435,9 @@ create or replace function public.register_sale(
   p_payment_method text,
   p_channel text,
   p_customer_name text,
-  p_client_request_id uuid
+  p_client_request_id uuid,
+  p_payment_reference text default null,
+  p_cash_received integer default null
 )
 returns public.sales
 language plpgsql
@@ -434,6 +449,8 @@ declare
   v_payment_method text := lower(btrim(coalesce(p_payment_method, '')));
   v_channel text := lower(btrim(coalesce(p_channel, 'pos')));
   v_customer_name text := nullif(btrim(coalesce(p_customer_name, '')), '');
+  v_payment_reference text := nullif(btrim(coalesce(p_payment_reference, '')), '');
+  v_cash_received integer := p_cash_received;
   v_request_id uuid := coalesce(p_client_request_id, gen_random_uuid());
   v_sale public.sales;
   v_item record;
@@ -469,6 +486,20 @@ begin
       using errcode = '22023';
   end if;
 
+  if v_payment_reference is not null and char_length(v_payment_reference) > 120 then
+    raise exception 'La referencia de pago no puede superar los 120 caracteres.'
+      using errcode = '22023';
+  end if;
+
+  if v_cash_received is not null and v_cash_received < 0 then
+    raise exception 'El monto abonado no puede ser negativo.'
+      using errcode = '22023';
+  end if;
+
+  if v_payment_method <> 'efectivo' then
+    v_cash_received := null;
+  end if;
+
   if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
     raise exception 'El carrito está vacío.'
       using errcode = '22023';
@@ -489,10 +520,12 @@ begin
 
   -- Crea la venta o recupera la ya existente si es un reintento idempotente.
   insert into public.sales (
-    store_id, total, total_cost, payment_method, channel, customer_name, client_request_id
+    store_id, total, total_cost, payment_method, channel, customer_name,
+    payment_reference, cash_received, client_request_id
   )
   values (
-    p_store_id, 0, 0, v_payment_method, v_channel, v_customer_name, v_request_id
+    p_store_id, 0, 0, v_payment_method, v_channel, v_customer_name,
+    v_payment_reference, v_cash_received, v_request_id
   )
   on conflict (store_id, client_request_id) do nothing
   returning * into v_sale;
@@ -568,9 +601,21 @@ begin
     raise exception 'El total de la venta supera el máximo permitido.' using errcode = '22003';
   end if;
 
+  -- Efectivo: sin monto informado se asume pago exacto; si se informa, debe cubrir el total.
+  if v_payment_method = 'efectivo' then
+    if v_cash_received is null then
+      v_cash_received := v_total::integer;
+    elsif v_cash_received < v_total then
+      raise exception 'El monto abonado (Gs. %) no alcanza para cubrir el total (Gs. %).',
+        v_cash_received, v_total
+        using errcode = '22023';
+    end if;
+  end if;
+
   update public.sales
     set total = v_total::integer,
-        total_cost = v_total_cost::integer
+        total_cost = v_total_cost::integer,
+        cash_received = v_cash_received
     where id = v_sale.id
     returning * into v_sale;
 
@@ -578,11 +623,11 @@ begin
 end;
 $$;
 
-revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid) from public;
-revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid) from anon;
-grant execute on function public.register_sale(uuid, jsonb, text, text, text, uuid) to authenticated;
+revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) from public;
+revoke all on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) from anon;
+grant execute on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) to authenticated;
 
-comment on function public.register_sale(uuid, jsonb, text, text, text, uuid) is
-  'Registra una venta y descuenta stock atómicamente. Solo el dueño autenticado de la tienda puede ejecutarla.';
+comment on function public.register_sale(uuid, jsonb, text, text, text, uuid, text, integer) is
+  'Registra una venta, guarda referencia/abonado y descuenta stock atómicamente. Solo el dueño autenticado de la tienda puede ejecutarla.';
 
 commit;

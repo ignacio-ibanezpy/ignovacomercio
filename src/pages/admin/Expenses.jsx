@@ -5,6 +5,7 @@ import { supabase } from '../../lib/supabase'
 import { formatDateTime, formatGs } from '../../lib/format'
 import { buildDateRangeFilter, getPresetRange } from '../../lib/periods'
 import { summarizeExpenses } from '../../lib/finance'
+import { clipWithOverflow } from '../../lib/pagination'
 import { parseNonNegativeInt } from '../../lib/validation'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
@@ -32,6 +33,7 @@ export default function Expenses() {
   const { store } = useAuth()
   const [filters, setFilters] = useState(() => getPresetRange('month'))
   const [expenses, setExpenses] = useState([])
+  const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
@@ -71,14 +73,16 @@ export default function Expenses() {
 
         const { data, error } = await query
           .order('created_at', { ascending: false })
-          .limit(HISTORY_LIMIT)
+          .limit(HISTORY_LIMIT + 1)
 
         if (seq !== requestSeq.current) return
         if (error) {
           setLoadError(LOAD_ERROR)
           return
         }
-        setExpenses(data ?? [])
+        const clipped = clipWithOverflow(data, HISTORY_LIMIT)
+        setExpenses(clipped.rows)
+        setHasMore(clipped.hasMore)
       } catch {
         if (seq === requestSeq.current) setLoadError(LOAD_ERROR)
       } finally {
@@ -103,7 +107,7 @@ export default function Expenses() {
   }
 
   const summary = useMemo(() => summarizeExpenses(expenses), [expenses])
-  const truncated = expenses.length >= HISTORY_LIMIT
+  const truncated = hasMore
 
   function updateField(field, value) {
     if (field === 'description') setDescription(value)

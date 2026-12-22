@@ -11,6 +11,9 @@ const BUSINESS_ERROR_PATTERNS = [
   /canal de venta inv[aá]lido/i,
   /supera el m[aá]ximo permitido/i,
   /120 caracteres/i,
+  /no alcanza para cubrir el total/i,
+  /monto abonado no puede ser negativo/i,
+  /referencia de pago no puede superar/i,
   /ten[eé]s que iniciar sesi[oó]n/i,
 ]
 

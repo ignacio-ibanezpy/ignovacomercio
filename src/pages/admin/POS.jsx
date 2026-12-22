@@ -21,6 +21,11 @@ import {
 import { formatGs } from '../../lib/format'
 import { createRequestId } from '../../lib/ids'
 import {
+  evaluateCash,
+  getCashInputValue,
+  validatePayment,
+} from '../../lib/payments'
+import {
   UNKNOWN_SALE_MESSAGE,
   friendlySaleError,
   isBusinessSaleError,
@@ -53,6 +58,12 @@ export default function POS() {
   const [customerName, setCustomerName] = useState('')
   const [paymentMethod, setPaymentMethod] = useState(DEFAULT_PAYMENT_METHOD)
   const [channel, setChannel] = useState(DEFAULT_CHANNEL)
+  const [cashReceived, setCashReceived] = useState('')
+  const [cashTouched, setCashTouched] = useState(false)
+  const [transferReference, setTransferReference] = useState('')
+  const [cardType, setCardType] = useState('debito')
+  const [cardReference, setCardReference] = useState('')
+  const [qrReference, setQrReference] = useState('')
   const [processing, setProcessing] = useState(false)
   const [pendingRetry, setPendingRetry] = useState(false)
   const [saleError, setSaleError] = useState('')
@@ -140,6 +151,17 @@ export default function POS() {
   const totalCount = cartCount(cart)
   const hasCatalogFilters = search.trim() !== '' || categoryFilter !== 'all'
   const locked = processing || pendingRetry
+  const cashInputValue = getCashInputValue(total, cashReceived, cashTouched)
+  const cashSummary = evaluateCash(total, cashInputValue)
+  const paymentCheck = validatePayment({
+    paymentMethod,
+    total,
+    cashReceivedValue: cashInputValue,
+    transferReference,
+    cardType,
+    cardReference,
+    qrReference,
+  })
 
   function clearCatalogFilters() {
     setSearch('')
@@ -211,6 +233,49 @@ export default function POS() {
     setChannel(value)
   }
 
+  function handleCashChange(value) {
+    if (locked) return
+    setSaleError('')
+    setCashTouched(true)
+    setCashReceived(value)
+  }
+
+  function handleCashQuick(kind) {
+    if (locked) return
+    setSaleError('')
+    if (kind === 'exact') {
+      setCashTouched(false)
+      setCashReceived('')
+      return
+    }
+    setCashTouched(true)
+    setCashReceived(kind)
+  }
+
+  function handleTransferReferenceChange(value) {
+    if (locked) return
+    setSaleError('')
+    setTransferReference(value)
+  }
+
+  function handleCardTypeChange(value) {
+    if (locked) return
+    setSaleError('')
+    setCardType(value)
+  }
+
+  function handleCardReferenceChange(value) {
+    if (locked) return
+    setSaleError('')
+    setCardReference(value)
+  }
+
+  function handleQrReferenceChange(value) {
+    if (locked) return
+    setSaleError('')
+    setQrReference(value)
+  }
+
   async function handleCheckout() {
     if (!cart.length || processing) return
 
@@ -218,6 +283,22 @@ export default function POS() {
     const checkoutCustomer = customerName
     const checkoutPayment = paymentMethod
     const checkoutChannel = channel
+    const checkoutTotal = cartTotal(checkoutCart)
+    const checkoutCashInput = getCashInputValue(checkoutTotal, cashReceived, cashTouched)
+    const payment = validatePayment({
+      paymentMethod: checkoutPayment,
+      total: checkoutTotal,
+      cashReceivedValue: checkoutCashInput,
+      transferReference,
+      cardType,
+      cardReference,
+      qrReference,
+    })
+
+    if (payment.error) {
+      setSaleError(payment.error)
+      return
+    }
 
     setSaleError('')
     setProcessing(true)
@@ -228,6 +309,8 @@ export default function POS() {
         customerName: checkoutCustomer.trim(),
         paymentMethod: checkoutPayment,
         channel: checkoutChannel,
+        paymentReference: payment.paymentReference,
+        cashReceived: payment.cashReceived,
       })
 
       if (checkoutRef.current.signature !== signature || !checkoutRef.current.requestId) {
@@ -245,6 +328,8 @@ export default function POS() {
         customerName: checkoutCustomer,
         paymentMethod: checkoutPayment,
         channel: checkoutChannel,
+        paymentReference: payment.paymentReference,
+        cashReceived: payment.cashReceived,
         requestId: checkoutRef.current.requestId,
       })
 
@@ -298,6 +383,12 @@ export default function POS() {
       setCustomerName('')
       setPaymentMethod(DEFAULT_PAYMENT_METHOD)
       setChannel(DEFAULT_CHANNEL)
+      setCashReceived('')
+      setCashTouched(false)
+      setTransferReference('')
+      setCardType('debito')
+      setCardReference('')
+      setQrReference('')
 
       try {
         await loadCatalog()
@@ -312,22 +403,39 @@ export default function POS() {
     }
   }
 
+  const paymentProps = {
+    paymentMethod,
+    onPaymentMethodChange: handlePaymentMethodChange,
+    cashInputValue,
+    cashSummary,
+    onCashChange: handleCashChange,
+    onCashQuick: handleCashQuick,
+    transferReference,
+    onTransferReferenceChange: handleTransferReferenceChange,
+    cardType,
+    onCardTypeChange: handleCardTypeChange,
+    cardReference,
+    onCardReferenceChange: handleCardReferenceChange,
+    qrReference,
+    onQrReferenceChange: handleQrReferenceChange,
+  }
+
   const cartPanelProps = {
     items: cart,
     count: totalCount,
     total,
     customerName,
     onCustomerNameChange: handleCustomerNameChange,
-    paymentMethod,
-    onPaymentMethodChange: handlePaymentMethodChange,
     channel,
     onChannelChange: handleChannelChange,
+    paymentProps,
     onIncrement: handleIncrement,
     onDecrement: handleDecrement,
     onRemove: handleRemove,
     onCheckout: handleCheckout,
     processing,
     locked,
+    checkoutBlocked: Boolean(paymentCheck.error),
     error: saleError,
   }
 

@@ -20,8 +20,8 @@ const PAYMENT_LABELS = {
 }
 
 const CHANNEL_LABELS = {
-  pos: 'POS',
-  whatsapp: 'WhatsApp',
+  pos: 'Mostrador (POS)',
+  whatsapp: 'Pedido por WhatsApp',
 }
 
 export function formatGs(value) {

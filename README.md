@@ -94,3 +94,25 @@ Fórmulas y criterios:
 - Los límites de día y mes se calculan en `America/Asuncion` y se envían a Supabase como rangos UTC.
 - Los historiales muestran hasta 200 registros del rango; los totales corresponden a ese listado y se avisa en pantalla cuando se alcanza el límite.
 - El dashboard y los historiales leen `sales`, `expenses` y `products` bajo RLS; no requieren cambios en `supabase/schema.sql`.
+
+## Actualización de pagos y comprobante
+
+Esta iteración agrega a `sales` las columnas `payment_reference` (texto, nullable, máximo 120 caracteres) y `cash_received` (entero, nullable, monto abonado en efectivo). `register_sale` pasa a 8 parámetros: los dos nuevos (`p_payment_reference` y `p_cash_received`) tienen valor por defecto `null`, por lo que clientes viejos siguen funcionando.
+
+### Cómo actualizar Supabase sin borrar datos
+
+1. Abrí el SQL Editor de tu proyecto Supabase.
+2. Ejecutá completo el archivo `supabase/migrations/20261221_payment_reference_cash_received.sql`.
+   - Agrega las columnas y constraints con `ALTER TABLE` (las filas históricas quedan con `NULL`).
+   - Reemplaza la función `register_sale` de 6 parámetros por la de 8.
+   - Recarga la caché de PostgREST con `NOTIFY pgrst, 'reload schema'`.
+3. No hace falta volver a correr `supabase/schema.sql` en una base existente (ese archivo ya incluye los cambios para instalaciones nuevas).
+
+### Cambios de UX incluidos
+
+- **Origen de la venta:** "Mostrador (POS)" o "Pedido por WhatsApp"; este último registra la venta y descuenta stock de un pedido ya cerrado por WhatsApp.
+- **Efectivo:** campo "Abona con (Gs.)", botones Exacto / 50.000 / 100.000, cálculo de vuelto o faltante en vivo y bloqueo del cobro si el monto no alcanza.
+- **Transferencia:** referencia opcional "N.º de comprobante / Banco".
+- **Tarjeta:** tipo Débito/Crédito y referencia opcional; se guarda como `Débito · 4821` o `Crédito`.
+- **QR:** N.º de operación opcional y aviso para verificar la acreditación.
+- **Comprobante:** rediseñado para impresión térmica de 80 mm o PDF; muestra encabezado del negocio, número legible, origen, pago, referencia, ítems con precio unitario/subtotal, total, abonado y vuelto. Al reabrirlo desde Ventas indica que es una venta ya registrada.
