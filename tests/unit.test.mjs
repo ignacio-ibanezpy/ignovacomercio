@@ -44,6 +44,7 @@ import {
   summarizeSales,
 } from '../src/lib/finance.js'
 import { buildStorePublicUrl } from '../src/lib/store.js'
+import { fetchAllPages } from '../src/lib/pagination.js'
 
 const PRODUCT_A = {
   id: 'prod-a',
@@ -359,6 +360,64 @@ test('buildDateRangeFilter valida fechas y calcula límites UTC inclusivos por d
   assert.match(buildDateRangeFilter('2026-12-21', '2026-12-01').error, /posterior/i)
   assert.match(buildDateRangeFilter('2026-02-31', '').error, /válida/i)
   assert.match(buildDateRangeFilter('', '21-12-2026').error, /válida/i)
+})
+
+test('buildDateRangeFilter no rompe con la fecha Hasta máxima del input date', () => {
+  const result = buildDateRangeFilter('', '9999-12-31')
+  assert.equal(result.error, 'La fecha "Hasta" no es válida.')
+  assert.equal(result.lt, undefined)
+
+  assert.match(buildDateRangeFilter('9999-12-31', '9999-12-31').error, /válida/i)
+})
+
+test('fetchAllPages pagina hasta traer todas las filas y corta cuando la página viene incompleta', async () => {
+  const calls = []
+  const allRows = Array.from({ length: 5 }, (_, index) => ({ id: index + 1 }))
+  const fetchPage = async (from, to) => {
+    calls.push([from, to])
+    return { data: allRows.slice(from, to + 1), error: null }
+  }
+
+  const result = await fetchAllPages(fetchPage, { pageSize: 2 })
+  assert.deepEqual(calls, [
+    [0, 1],
+    [2, 3],
+    [4, 5],
+  ])
+  assert.deepEqual(result, { data: allRows, error: null, truncated: false })
+})
+
+test('fetchAllPages hace una página extra vacía si la última vino completa', async () => {
+  const calls = []
+  const fetchPage = async (from, to) => {
+    calls.push([from, to])
+    return { data: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }].slice(from, to + 1), error: null }
+  }
+
+  const result = await fetchAllPages(fetchPage, { pageSize: 2 })
+  assert.deepEqual(calls, [
+    [0, 1],
+    [2, 3],
+    [4, 5],
+  ])
+  assert.equal(result.data.length, 4)
+  assert.equal(result.truncated, false)
+})
+
+test('fetchAllPages propaga errores y marca truncamiento al agotar maxPages', async () => {
+  const failed = await fetchAllPages(
+    async (from) => (from === 0 ? { data: [{ id: 1 }], error: null } : { data: null, error: { message: 'boom' } }),
+    { pageSize: 1 },
+  )
+  assert.deepEqual(failed, { data: null, error: { message: 'boom' }, truncated: false })
+
+  const capped = await fetchAllPages(
+    async (from, to) => ({ data: [{ id: from }, { id: to }], error: null }),
+    { pageSize: 2, maxPages: 2 },
+  )
+  assert.equal(capped.data.length, 4)
+  assert.equal(capped.truncated, true)
+  assert.equal(capped.error, null)
 })
 
 test('getMonthBounds devuelve el mes local completo en UTC', () => {

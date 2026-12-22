@@ -22,7 +22,7 @@ export default function StatCard({
         <div className="min-w-0">
           <p className="text-xs font-medium text-slate-500">{label}</p>
           <p
-            className={`mt-2 text-2xl font-semibold tracking-tight tabular-nums text-slate-900 ${valueClassName}`}
+            className={`mt-2 text-2xl font-semibold tracking-tight tabular-nums ${valueClassName || 'text-slate-900'}`}
           >
             {value}
           </p>

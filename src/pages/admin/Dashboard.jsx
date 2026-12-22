@@ -30,6 +30,7 @@ import {
   mergeRecentMovements,
   summarizeFinance,
 } from '../../lib/finance'
+import { fetchAllPages } from '../../lib/pagination'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
 import StatCard from '../../components/ui/StatCard'
@@ -38,6 +39,7 @@ import StockBadge from '../../components/ui/StockBadge'
 const LOAD_ERROR =
   'No se pudieron cargar los indicadores. Revisá tu conexión e intentá de nuevo.'
 const LOW_STOCK_VISIBLE = 8
+const RECENT_MOVEMENTS_LIMIT = 6
 
 function monthLabelFor(date) {
   if (!date) return ''
@@ -81,6 +83,7 @@ export default function Dashboard() {
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [loadedAt, setLoadedAt] = useState(null)
+  const [partialData, setPartialData] = useState(false)
 
   const [sales, setSales] = useState([])
   const [expenses, setExpenses] = useState([])
@@ -93,6 +96,43 @@ export default function Dashboard() {
     const now = new Date()
     const bounds = getMonthBounds(now)
 
+    const monthSalesPage = (from, to) =>
+      supabase
+        .from('sales')
+        .select('id,total,total_cost,created_at')
+        .eq('store_id', store.id)
+        .gte('created_at', bounds.startIso)
+        .lt('created_at', bounds.endIso)
+        .order('created_at', { ascending: false })
+        .range(from, to)
+
+    const monthExpensesPage = (from, to) =>
+      supabase
+        .from('expenses')
+        .select('id,amount,created_at')
+        .eq('store_id', store.id)
+        .gte('created_at', bounds.startIso)
+        .lt('created_at', bounds.endIso)
+        .order('created_at', { ascending: false })
+        .range(from, to)
+
+    const productsPage = (from, to) =>
+      supabase
+        .from('products')
+        .select('id,name,stock,min_stock,active,category_id')
+        .eq('store_id', store.id)
+        .eq('active', true)
+        .order('stock', { ascending: true })
+        .range(from, to)
+
+    const categoriesPage = (from, to) =>
+      supabase
+        .from('categories')
+        .select('id,name')
+        .eq('store_id', store.id)
+        .order('name', { ascending: true })
+        .range(from, to)
+
     try {
       const [
         salesResult,
@@ -102,39 +142,22 @@ export default function Dashboard() {
         productsResult,
         categoriesResult,
       ] = await Promise.all([
-        supabase
-          .from('sales')
-          .select('id,total,total_cost,created_at')
-          .eq('store_id', store.id)
-          .gte('created_at', bounds.startIso)
-          .lt('created_at', bounds.endIso)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('expenses')
-          .select('id,amount,created_at')
-          .eq('store_id', store.id)
-          .gte('created_at', bounds.startIso)
-          .lt('created_at', bounds.endIso)
-          .order('created_at', { ascending: false }),
+        fetchAllPages(monthSalesPage),
+        fetchAllPages(monthExpensesPage),
         supabase
           .from('sales')
           .select('id,total,payment_method,channel,customer_name,created_at')
           .eq('store_id', store.id)
           .order('created_at', { ascending: false })
-          .limit(5),
+          .limit(RECENT_MOVEMENTS_LIMIT),
         supabase
           .from('expenses')
           .select('id,description,amount,category,created_at')
           .eq('store_id', store.id)
           .order('created_at', { ascending: false })
-          .limit(5),
-        supabase
-          .from('products')
-          .select('id,name,stock,min_stock,active,category_id')
-          .eq('store_id', store.id)
-          .eq('active', true)
-          .order('stock', { ascending: true }),
-        supabase.from('categories').select('id,name').eq('store_id', store.id),
+          .limit(RECENT_MOVEMENTS_LIMIT),
+        fetchAllPages(productsPage),
+        fetchAllPages(categoriesPage),
       ])
 
       if (
@@ -155,6 +178,14 @@ export default function Dashboard() {
       setRecentExpenses(recentExpensesResult.data ?? [])
       setProducts(productsResult.data ?? [])
       setCategories(categoriesResult.data ?? [])
+      setPartialData(
+        Boolean(
+          salesResult.truncated ||
+            expensesResult.truncated ||
+            productsResult.truncated ||
+            categoriesResult.truncated,
+        ),
+      )
       setLoadedAt(now)
       setLoadError('')
       return true
@@ -183,7 +214,7 @@ export default function Dashboard() {
   )
 
   const movements = useMemo(
-    () => mergeRecentMovements(recentSales, recentExpenses, 6),
+    () => mergeRecentMovements(recentSales, recentExpenses, RECENT_MOVEMENTS_LIMIT),
     [recentSales, recentExpenses],
   )
 
@@ -287,6 +318,13 @@ export default function Dashboard() {
             Reintentar
           </Button>
         </div>
+      ) : null}
+
+      {!loading && loadedAt && partialData ? (
+        <Alert tone="info">
+          Se alcanzó el límite de lecturas del dashboard; los indicadores pueden estar
+          incompletos.
+        </Alert>
       ) : null}
 
       {!loading && loadedAt ? (

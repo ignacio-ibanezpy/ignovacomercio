@@ -118,12 +118,19 @@ export function buildDateRangeFilter(fromKey = '', toKey = '', timeZone = TIME_Z
     return { error: 'La fecha "Desde" no puede ser posterior a "Hasta".' }
   }
 
+  let lt = null
+  if (to) {
+    const nextDay = shiftDateKey(to, 1)
+    if (!isValidDateKey(nextDay)) return { error: 'La fecha "Hasta" no es válida.' }
+    lt = zonedDayStartUtc(nextDay, timeZone).toISOString()
+  }
+
   return {
     error: '',
     fromKey: from,
     toKey: to,
     gte: from ? zonedDayStartUtc(from, timeZone).toISOString() : null,
-    lt: to ? zonedDayStartUtc(shiftDateKey(to, 1), timeZone).toISOString() : null,
+    lt,
   }
 }
 
