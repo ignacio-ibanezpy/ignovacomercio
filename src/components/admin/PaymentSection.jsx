@@ -1,6 +1,6 @@
 import { Info } from 'lucide-react'
 import { formatGs } from '../../lib/format'
-import { CARD_TYPE_OPTIONS, PAYMENT_OPTIONS } from '../../lib/payments'
+import { CARD_TYPE_OPTIONS, MAX_CASH_AMOUNT, PAYMENT_OPTIONS } from '../../lib/payments'
 import Field from '../ui/Field'
 import { inputClass, labelClass } from '../ui/formStyles'
 
@@ -57,6 +57,7 @@ export default function PaymentSection({
               type="number"
               inputMode="numeric"
               min="0"
+              max={MAX_CASH_AMOUNT}
               step="1"
               value={cashInputValue}
               onChange={(event) => onCashChange(event.target.value)}

@@ -98,7 +98,10 @@ create table public.sales (
       payment_reference is null or char_length(btrim(payment_reference)) between 1 and 120
     ),
   cash_received integer
-    constraint sales_cash_received_check check (cash_received is null or cash_received >= 0),
+    constraint sales_cash_received_check check (
+      cash_received is null
+      or (payment_method = 'efectivo' and cash_received >= total)
+    ),
   client_request_id uuid not null,
   created_at timestamptz not null default now(),
   constraint sales_store_request_key unique (store_id, client_request_id)

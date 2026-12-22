@@ -857,11 +857,40 @@ test('register_sale exige dueño de la tienda y no es ejecutable por anon', asyn
 })
 
 test('la migración de pagos se aplica sobre una base existente y mantiene register_sale operativa', async () => {
+  // Simula una base existente: agrega la firma vieja de 6 parámetros antes de migrar.
+  await db.exec(`
+    create or replace function public.register_sale(
+      p_store_id uuid,
+      p_items jsonb,
+      p_payment_method text,
+      p_channel text,
+      p_customer_name text,
+      p_client_request_id uuid
+    )
+    returns public.sales
+    language sql
+    as $$ select null::public.sales $$;
+  `)
+  const { rows: beforeFunctions } = await db.query(`
+    select count(*)::int as count
+    from pg_proc
+    where proname = 'register_sale' and pronamespace = 'public'::regnamespace
+  `)
+  assert.equal(beforeFunctions[0].count, 2)
+
   const migrationSql = await readFile(
     new URL('../supabase/migrations/20261221_payment_reference_cash_received.sql', import.meta.url),
     'utf8',
   )
   await db.exec(migrationSql)
+
+  const { rows: afterFunctions } = await db.query(`
+    select pg_get_function_identity_arguments(oid) as args
+    from pg_proc
+    where proname = 'register_sale' and pronamespace = 'public'::regnamespace
+  `)
+  assert.equal(afterFunctions.length, 1)
+  assert.match(afterFunctions[0].args, /integer/)
 
   const { rows: columns } = await db.query(`
     select column_name
@@ -883,6 +912,24 @@ test('la migración de pagos se aplica sobre una base existente y mantiene regis
   assert.equal(sale.total, 100000)
   assert.equal(sale.cash_received, 150000)
   assert.equal(sale.payment_reference, 'Recibo migrado')
+
+  // Defensa en profundidad: la DB tampoco acepta efectivo insuficiente ni abonado en no-efectivo.
+  await assert.rejects(
+    db.query(
+      `insert into public.sales (store_id, total, total_cost, payment_method, channel, cash_received, client_request_id)
+       values ($1, 1000, 0, 'efectivo', 'pos', 500, $2)`,
+      [STORE_A, randomUUID()],
+    ),
+    /check constraint/i,
+  )
+  await assert.rejects(
+    db.query(
+      `insert into public.sales (store_id, total, total_cost, payment_method, channel, cash_received, client_request_id)
+       values ($1, 1000, 0, 'tarjeta', 'pos', 1000, $2)`,
+      [STORE_A, randomUUID()],
+    ),
+    /check constraint/i,
+  )
 
   await assert.rejects(
     asAnon(() =>

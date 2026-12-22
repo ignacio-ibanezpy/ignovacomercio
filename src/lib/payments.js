@@ -1,6 +1,8 @@
 import { formatGs } from './format.js'
 import { parseNonNegativeInt } from './validation.js'
 
+export const MAX_CASH_AMOUNT = 2147483647
+
 export const PAYMENT_OPTIONS = [
   { value: 'efectivo', label: 'Efectivo' },
   { value: 'transferencia', label: 'Transferencia' },
@@ -20,6 +22,17 @@ export const CARD_TYPE_OPTIONS = [
 
 export function evaluateCash(total, cashReceivedValue) {
   const safeTotal = Math.max(0, Math.trunc(Number(total) || 0))
+
+  if (safeTotal > MAX_CASH_AMOUNT) {
+    return {
+      valid: false,
+      received: null,
+      change: null,
+      missing: null,
+      error: 'El total de la venta supera el máximo permitido.',
+    }
+  }
+
   const received = parseNonNegativeInt(cashReceivedValue)
 
   if (received === null) {
@@ -29,6 +42,16 @@ export function evaluateCash(total, cashReceivedValue) {
       change: null,
       missing: null,
       error: 'Ingresá el monto con el que abona el cliente.',
+    }
+  }
+
+  if (received > MAX_CASH_AMOUNT) {
+    return {
+      valid: false,
+      received: null,
+      change: null,
+      missing: null,
+      error: 'El monto abonado supera el máximo permitido.',
     }
   }
 

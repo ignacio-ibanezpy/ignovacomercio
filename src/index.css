@@ -36,11 +36,12 @@
   }
 
   /* Flujo normal (sin fixed) para que Chrome pagine tickets largos en varias hojas. */
+  /* 80mm de ancho total con 3mm de margen por lado => 74mm de área imprimible. */
   .receipt-print-area {
     display: block !important;
     position: static !important;
-    width: 80mm !important;
-    max-width: 80mm !important;
+    width: 100% !important;
+    max-width: 74mm !important;
     max-height: none !important;
     overflow: visible !important;
     border: 0 !important;
@@ -61,7 +62,9 @@
     display: none !important;
   }
 
+  /* Chrome no acepta "auto" como alto de @page: 80mm x 200mm imita la tirilla térmica. */
   @page {
-    margin: 6mm;
+    size: 80mm 200mm;
+    margin: 3mm;
   }
 }

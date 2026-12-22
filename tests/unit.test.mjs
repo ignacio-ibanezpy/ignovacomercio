@@ -242,6 +242,25 @@ test('evaluateCash calcula vuelto, faltante y rechaza montos vacíos o negativos
   assert.equal(evaluateCash(150000, 'abc').valid, false)
 })
 
+test('evaluateCash rechaza montos o totales que no caben en integer', () => {
+  const huge = evaluateCash(100000, '3000000000')
+  assert.equal(huge.valid, false)
+  assert.equal(huge.change, null)
+  assert.match(huge.error, /máximo permitido/i)
+
+  const hugeTotal = evaluateCash(3000000000, '3000000000')
+  assert.equal(hugeTotal.valid, false)
+  assert.match(hugeTotal.error, /total de la venta supera/i)
+
+  const validated = validatePayment({
+    paymentMethod: 'efectivo',
+    total: 100000,
+    cashReceivedValue: '3000000000',
+  })
+  assert.match(validated.error, /máximo permitido/i)
+  assert.equal(validated.cashReceived, null)
+})
+
 test('getCashInputValue usa el total exacto hasta que el cajero edita el monto', () => {
   assert.equal(getCashInputValue(150000, '', false), '150000')
   assert.equal(getCashInputValue(150000, '200000', false), '150000')

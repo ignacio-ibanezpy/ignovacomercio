@@ -32,7 +32,10 @@ begin
   ) then
     alter table public.sales
       add constraint sales_cash_received_check
-      check (cash_received is null or cash_received >= 0);
+      check (
+        cash_received is null
+        or (payment_method = 'efectivo' and cash_received >= total)
+      );
   end if;
 end;
 $$;

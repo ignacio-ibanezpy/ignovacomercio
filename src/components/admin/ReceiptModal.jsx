@@ -85,16 +85,16 @@ export default function ReceiptModal({ open, onClose, receipt, reopened = false 
           <caption className="sr-only">Detalle de productos vendidos</caption>
           <thead>
             <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-500">
-              <th scope="col" className="w-9 pb-1.5 font-semibold">
+              <th scope="col" className="w-8 pb-1.5 font-semibold">
                 Cant.
               </th>
               <th scope="col" className="pb-1.5 font-semibold">
                 Producto
               </th>
-              <th scope="col" className="w-[76px] pb-1.5 text-right font-semibold">
+              <th scope="col" className="w-[80px] pb-1.5 text-right font-semibold">
                 P. Unit.
               </th>
-              <th scope="col" className="w-[84px] pb-1.5 text-right font-semibold">
+              <th scope="col" className="w-[86px] pb-1.5 text-right font-semibold">
                 Subtotal
               </th>
             </tr>
@@ -106,10 +106,10 @@ export default function ReceiptModal({ open, onClose, receipt, reopened = false 
                 <td className="break-words py-2 pr-2 align-top font-medium leading-4">
                   {item.product_name}
                 </td>
-                <td className="whitespace-nowrap py-2 text-right align-top text-[11px] tabular-nums">
+                <td className="whitespace-nowrap py-2 text-right align-top text-[10px] leading-4 tabular-nums">
                   {formatGs(item.unit_price)}
                 </td>
-                <td className="whitespace-nowrap py-2 text-right align-top text-[11px] font-semibold tabular-nums">
+                <td className="whitespace-nowrap py-2 text-right align-top text-[10px] font-semibold leading-4 tabular-nums">
                   {formatGs(item.unit_price * item.quantity)}
                 </td>
               </tr>
