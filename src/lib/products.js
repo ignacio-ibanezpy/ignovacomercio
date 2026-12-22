@@ -23,3 +23,14 @@ export function getStockStatus(stock, minStock) {
   if (current <= threshold) return 'low'
   return 'ok'
 }
+
+// Al editar un producto, omitir `stock` si no cambió evita pisar ventas concurrentes.
+// Si el usuario sí lo modifica, `stockGuard` permite un UPDATE condicional por stock.
+export function buildProductMutation(originalProduct, values) {
+  const payload = { ...values }
+  if (!originalProduct) return { payload, stockGuard: null }
+
+  const stockChanged = values.stock !== originalProduct.stock
+  if (!stockChanged) delete payload.stock
+  return { payload, stockGuard: stockChanged ? originalProduct.stock : null }
+}

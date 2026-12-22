@@ -16,13 +16,18 @@ import {
   removeFromCart,
   syncCartWithProducts,
 } from '../src/lib/cart.js'
-import { friendlySaleError, isBusinessSaleError } from '../src/lib/sales.js'
+import {
+  UNKNOWN_SALE_MESSAGE,
+  friendlySaleError,
+  isBusinessSaleError,
+} from '../src/lib/sales.js'
 import {
   isValidWhatsapp,
   parseNonNegativeInt,
 } from '../src/lib/validation.js'
-import { getStockStatus } from '../src/lib/products.js'
+import { buildProductMutation, getStockStatus } from '../src/lib/products.js'
 import { authErrorMessage } from '../src/lib/authMessages.js'
+import { createRequestId } from '../src/lib/ids.js'
 
 const PRODUCT_A = {
   id: 'prod-a',
@@ -202,6 +207,47 @@ test('isBusinessSaleError distingue errores de negocio de errores de red', () =>
   assert.equal(isBusinessSaleError({ message: 'El carrito está vacío.' }), true)
   assert.equal(isBusinessSaleError({ message: 'Failed to fetch' }), false)
   assert.equal(isBusinessSaleError(null), false)
+})
+
+test('isBusinessSaleError reconoce códigos SQL de negocio y no confunde P0001 genérico', () => {
+  assert.equal(isBusinessSaleError({ code: '22023', message: 'texto cambiado' }), true)
+  assert.equal(isBusinessSaleError({ code: '42501', message: 'texto cambiado' }), true)
+  assert.equal(isBusinessSaleError({ code: '22003', message: 'texto cambiado' }), true)
+  assert.equal(isBusinessSaleError({ code: 'P0001', message: 'Stock insuficiente para "Remera".' }), true)
+  assert.equal(isBusinessSaleError({ code: 'P0001', message: 'No se pudo recuperar la venta existente.' }), false)
+  assert.equal(isBusinessSaleError({ code: 'PGRST301', message: 'JWT expired' }), false)
+  assert.match(UNKNOWN_SALE_MESSAGE, /sin modificar el carrito/i)
+})
+
+test('createRequestId usa randomUUID si existe y genera un UUID v4 con getRandomValues si no', () => {
+  assert.equal(createRequestId({ randomUUID: () => 'uuid-provisto' }), 'uuid-provisto')
+
+  const fakeCrypto = {
+    getRandomValues: (bytes) => {
+      bytes.set([0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+      return bytes
+    },
+  }
+  assert.equal(
+    createRequestId(fakeCrypto),
+    '12345678-9abc-4ef0-9122-334455667788',
+  )
+})
+
+test('buildProductMutation no pisa el stock si no cambió y lo protege si cambió', () => {
+  const original = { stock: 10 }
+
+  const priceOnly = buildProductMutation(original, { name: 'Remera', sale_price: 120000, stock: 10 })
+  assert.equal('stock' in priceOnly.payload, false)
+  assert.equal(priceOnly.stockGuard, null)
+
+  const stockChanged = buildProductMutation(original, { name: 'Remera', sale_price: 100000, stock: 12 })
+  assert.equal(stockChanged.payload.stock, 12)
+  assert.equal(stockChanged.stockGuard, 10)
+
+  const insert = buildProductMutation(null, { name: 'Nueva', sale_price: 1000, stock: 3 })
+  assert.equal(insert.payload.stock, 3)
+  assert.equal(insert.stockGuard, null)
 })
 
 test('authErrorMessage traduce los errores frecuentes de Supabase Auth', () => {

@@ -19,7 +19,12 @@ import {
   syncCartWithProducts,
 } from '../../lib/cart'
 import { formatGs } from '../../lib/format'
-import { friendlySaleError, isBusinessSaleError } from '../../lib/sales'
+import { createRequestId } from '../../lib/ids'
+import {
+  UNKNOWN_SALE_MESSAGE,
+  friendlySaleError,
+  isBusinessSaleError,
+} from '../../lib/sales'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
 import Modal from '../../components/ui/Modal'
@@ -49,6 +54,7 @@ export default function POS() {
   const [paymentMethod, setPaymentMethod] = useState(DEFAULT_PAYMENT_METHOD)
   const [channel, setChannel] = useState(DEFAULT_CHANNEL)
   const [processing, setProcessing] = useState(false)
+  const [pendingRetry, setPendingRetry] = useState(false)
   const [saleError, setSaleError] = useState('')
   const [mobileCartOpen, setMobileCartOpen] = useState(false)
 
@@ -58,29 +64,38 @@ export default function POS() {
 
   const loadCatalog = useCallback(
     async ({ syncCart = false } = {}) => {
-      const [productsResult, categoriesResult] = await Promise.all([
-        supabase
-          .from('products')
-          .select('*')
-          .eq('store_id', store.id)
-          .eq('active', true)
-          .order('name', { ascending: true }),
-        supabase.from('categories').select('*').eq('store_id', store.id).order('name', { ascending: true }),
-      ])
+      try {
+        const [productsResult, categoriesResult] = await Promise.all([
+          supabase
+            .from('products')
+            .select('*')
+            .eq('store_id', store.id)
+            .eq('active', true)
+            .order('name', { ascending: true }),
+          supabase
+            .from('categories')
+            .select('*')
+            .eq('store_id', store.id)
+            .order('name', { ascending: true }),
+        ])
 
-      if (productsResult.error || categoriesResult.error) {
+        if (productsResult.error || categoriesResult.error) {
+          setCatalogError('No se pudo cargar el catálogo. Revisá tu conexión e intentá de nuevo.')
+          return false
+        }
+
+        const nextProducts = productsResult.data ?? []
+        setProducts(nextProducts)
+        setCategories(categoriesResult.data ?? [])
+        setCatalogError('')
+        if (syncCart) setCart((previous) => syncCartWithProducts(previous, nextProducts))
+        return true
+      } catch {
         setCatalogError('No se pudo cargar el catálogo. Revisá tu conexión e intentá de nuevo.')
-        setLoading(false)
         return false
+      } finally {
+        setLoading(false)
       }
-
-      const nextProducts = productsResult.data ?? []
-      setProducts(nextProducts)
-      setCategories(categoriesResult.data ?? [])
-      setCatalogError('')
-      setLoading(false)
-      if (syncCart) setCart((previous) => syncCartWithProducts(previous, nextProducts))
-      return true
     },
     [store.id],
   )
@@ -90,7 +105,7 @@ export default function POS() {
   }, [loadCatalog])
 
   async function handleRefresh() {
-    if (refreshing || processing) return
+    if (refreshing || processing || pendingRetry) return
     setRefreshing(true)
     try {
       await loadCatalog({ syncCart: true })
@@ -124,6 +139,7 @@ export default function POS() {
   const total = cartTotal(cart)
   const totalCount = cartCount(cart)
   const hasCatalogFilters = search.trim() !== '' || categoryFilter !== 'all'
+  const locked = processing || pendingRetry
 
   function clearCatalogFilters() {
     setSearch('')
@@ -131,11 +147,13 @@ export default function POS() {
   }
 
   function handleAdd(product) {
+    if (locked) return
     setSaleError('')
     setCart((previous) => addToCart(previous, product, 1))
   }
 
   function handleIncrement(productId) {
+    if (locked) return
     setSaleError('')
     setCart((previous) => {
       const line = previous.find((item) => item.product_id === productId)
@@ -151,6 +169,7 @@ export default function POS() {
   }
 
   function handleDecrement(productId) {
+    if (locked) return
     setSaleError('')
     setCart((previous) => {
       const line = previous.find((item) => item.product_id === productId)
@@ -169,21 +188,25 @@ export default function POS() {
   }
 
   function handleRemove(productId) {
+    if (locked) return
     setSaleError('')
     setCart((previous) => removeFromCart(previous, productId))
   }
 
   function handleCustomerNameChange(value) {
+    if (locked) return
     setSaleError('')
     setCustomerName(value)
   }
 
   function handlePaymentMethodChange(value) {
+    if (locked) return
     setSaleError('')
     setPaymentMethod(value)
   }
 
   function handleChannelChange(value) {
+    if (locked) return
     setSaleError('')
     setChannel(value)
   }
@@ -191,55 +214,82 @@ export default function POS() {
   async function handleCheckout() {
     if (!cart.length || processing) return
 
+    const checkoutCart = cart
+    const checkoutCustomer = customerName
+    const checkoutPayment = paymentMethod
+    const checkoutChannel = channel
+
     setSaleError('')
     setProcessing(true)
 
     try {
       const signature = JSON.stringify({
-        items: cart.map((item) => [item.product_id, item.quantity]),
-        customerName: customerName.trim(),
-        paymentMethod,
-        channel,
+        items: checkoutCart.map((item) => [item.product_id, item.quantity]),
+        customerName: checkoutCustomer.trim(),
+        paymentMethod: checkoutPayment,
+        channel: checkoutChannel,
       })
 
       if (checkoutRef.current.signature !== signature || !checkoutRef.current.requestId) {
-        checkoutRef.current = { signature, requestId: crypto.randomUUID() }
+        if (pendingRetry) {
+          // Con la UI bloqueada no debería cambiar la firma; nunca rotar la clave de un intento sin confirmar.
+          setSaleError(UNKNOWN_SALE_MESSAGE)
+          return
+        }
+        checkoutRef.current = { signature, requestId: createRequestId() }
       }
 
       const request = buildSaleRequest({
         storeId: store.id,
-        items: cart,
-        customerName,
-        paymentMethod,
-        channel,
+        items: checkoutCart,
+        customerName: checkoutCustomer,
+        paymentMethod: checkoutPayment,
+        channel: checkoutChannel,
         requestId: checkoutRef.current.requestId,
       })
 
       const { data: sale, error } = await supabase.rpc('register_sale', request)
 
       if (error) {
-        setSaleError(friendlySaleError(error))
         if (isBusinessSaleError(error)) {
+          setPendingRetry(false)
+          setSaleError(friendlySaleError(error))
           await loadCatalog({ syncCart: true })
+        } else {
+          setPendingRetry(true)
+          setSaleError(UNKNOWN_SALE_MESSAGE)
         }
         return
       }
 
-      checkoutRef.current = { signature: null, requestId: null }
+      if (!sale?.id) {
+        setPendingRetry(true)
+        setSaleError(UNKNOWN_SALE_MESSAGE)
+        return
+      }
 
-      let receiptItems = cart.map((item) => ({
+      // Venta confirmada. Desde acá no se debe volver al error de cobro ni dejar el carrito
+      // habilitado para generar una segunda venta.
+      checkoutRef.current = { signature: null, requestId: null }
+      setPendingRetry(false)
+
+      let receiptItems = checkoutCart.map((item) => ({
         product_name: item.name,
         quantity: item.quantity,
         unit_price: item.sale_price,
       }))
 
-      const { data: savedItems, error: itemsError } = await supabase
-        .from('sale_items')
-        .select('product_name, quantity, unit_price')
-        .eq('sale_id', sale.id)
-        .order('product_name', { ascending: true })
+      try {
+        const { data: savedItems, error: itemsError } = await supabase
+          .from('sale_items')
+          .select('product_name, quantity, unit_price')
+          .eq('sale_id', sale.id)
+          .order('product_name', { ascending: true })
 
-      if (!itemsError && savedItems?.length) receiptItems = savedItems
+        if (!itemsError && savedItems?.length) receiptItems = savedItems
+      } catch {
+        // Si no se pueden leer los ítems guardados, el ticket usa el snapshot del carrito.
+      }
 
       setLastReceipt({ sale, items: receiptItems, store })
       setReceiptOpen(true)
@@ -248,9 +298,15 @@ export default function POS() {
       setCustomerName('')
       setPaymentMethod(DEFAULT_PAYMENT_METHOD)
       setChannel(DEFAULT_CHANNEL)
-      await loadCatalog()
-    } catch (error) {
-      setSaleError(friendlySaleError(error))
+
+      try {
+        await loadCatalog()
+      } catch {
+        // loadCatalog ya informa su propio error de catálogo.
+      }
+    } catch {
+      setPendingRetry(true)
+      setSaleError(UNKNOWN_SALE_MESSAGE)
     } finally {
       setProcessing(false)
     }
@@ -271,6 +327,7 @@ export default function POS() {
     onRemove: handleRemove,
     onCheckout: handleCheckout,
     processing,
+    locked,
     error: saleError,
   }
 
@@ -293,7 +350,7 @@ export default function POS() {
           <Button
             variant="secondary"
             onClick={handleRefresh}
-            disabled={refreshing || processing}
+            disabled={refreshing || processing || pendingRetry}
           >
             <RefreshCw
               aria-hidden="true"
@@ -443,6 +500,7 @@ export default function POS() {
                 const out = product.stock <= 0
                 const atMax = !out && inCart >= product.stock
                 const disabled = out || atMax
+                const unavailable = disabled || locked
                 const categoryName = categoriesById.get(product.category_id)
 
                 return (
@@ -450,15 +508,23 @@ export default function POS() {
                     key={product.id}
                     type="button"
                     onClick={() => handleAdd(product)}
-                    disabled={disabled}
+                    disabled={unavailable}
                     aria-label={
                       out
                         ? `${product.name}: agotado`
                         : atMax
                           ? `${product.name}: ya agregaste todo el stock disponible`
-                          : `Agregar ${product.name} al carrito`
+                          : locked
+                            ? `${product.name}: esperá a que termine el cobro`
+                            : `Agregar ${product.name} al carrito`
                     }
-                    title={atMax ? 'Ya agregaste todo el stock disponible' : undefined}
+                    title={
+                      locked
+                        ? 'Esperá a que termine el cobro'
+                        : atMax
+                          ? 'Ya agregaste todo el stock disponible'
+                          : undefined
+                    }
                     className="group flex h-full flex-col rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0 disabled:hover:shadow-sm"
                   >
                     <div className="flex items-start gap-3">
@@ -496,7 +562,7 @@ export default function POS() {
                       <span
                         aria-hidden="true"
                         className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
-                          disabled
+                          unavailable
                             ? 'bg-slate-100 text-slate-400'
                             : 'bg-slate-900 text-white transition group-hover:bg-slate-800'
                         }`}

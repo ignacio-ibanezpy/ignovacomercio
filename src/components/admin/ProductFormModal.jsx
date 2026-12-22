@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { supabase } from '../../lib/supabase'
+import { buildProductMutation } from '../../lib/products'
 import { parseNonNegativeInt } from '../../lib/validation'
 import Alert from '../ui/Alert'
 import Button from '../ui/Button'
@@ -57,12 +58,6 @@ export default function ProductFormModal({
     setErrors((previous) => (previous[field] ? { ...previous, [field]: undefined } : previous))
   }
 
-  function parseOptionalInt(raw, fallback) {
-    if (raw.trim() === '') return fallback
-    const parsed = parseNonNegativeInt(raw)
-    return parsed !== null && parsed <= MAX_INT ? parsed : null
-  }
-
   async function handleSubmit(event) {
     event.preventDefault()
     if (saving) return
@@ -79,16 +74,20 @@ export default function ProductFormModal({
       nextErrors.sale_price = 'Ingresá un precio entero en guaraníes, sin decimales.'
     }
 
-    const costPrice = parseOptionalInt(values.cost_price, 0)
-    if (costPrice === null) {
+    const costPrice = values.cost_price.trim() === '' ? 0 : parseNonNegativeInt(values.cost_price)
+    if (costPrice === null || costPrice > MAX_INT) {
       nextErrors.cost_price = 'Ingresá un costo entero en guaraníes, sin decimales.'
     }
 
-    const stock = parseOptionalInt(values.stock, 0)
-    if (stock === null) nextErrors.stock = 'Ingresá una cantidad entera de unidades.'
+    const stock = parseNonNegativeInt(values.stock)
+    if (stock === null || stock > MAX_INT) {
+      nextErrors.stock = 'Ingresá la cantidad de unidades (entero de 0 o más).'
+    }
 
-    const minStock = parseOptionalInt(values.min_stock, 5)
-    if (minStock === null) nextErrors.min_stock = 'Ingresá un stock mínimo entero.'
+    const minStock = parseNonNegativeInt(values.min_stock)
+    if (minStock === null || minStock > MAX_INT) {
+      nextErrors.min_stock = 'Ingresá el stock mínimo (entero de 0 o más).'
+    }
 
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors)
@@ -98,7 +97,7 @@ export default function ProductFormModal({
     setErrors({})
     setSaving(true)
 
-    const payload = {
+    const parsedValues = {
       name: cleanName,
       category_id: values.category_id || null,
       sku: values.sku.trim() || null,
@@ -110,21 +109,26 @@ export default function ProductFormModal({
       image_url: values.image_url.trim() || null,
       active: values.active,
     }
+    const { payload, stockGuard } = buildProductMutation(product, parsedValues)
 
     try {
-      const query = product
-        ? supabase
-            .from('products')
-            .update(payload)
-            .eq('id', product.id)
-            .eq('store_id', storeId)
-            .select('id')
-            .single()
-        : supabase
-            .from('products')
-            .insert({ ...payload, store_id: storeId })
-            .select('id')
-            .single()
+      let query
+
+      if (product) {
+        query = supabase
+          .from('products')
+          .update(payload)
+          .eq('id', product.id)
+          .eq('store_id', storeId)
+        if (stockGuard !== null) query = query.eq('stock', stockGuard)
+        query = query.select('id').single()
+      } else {
+        query = supabase
+          .from('products')
+          .insert({ ...payload, store_id: storeId })
+          .select('id')
+          .single()
+      }
 
       const { error } = await query
       if (error) {
@@ -134,6 +138,10 @@ export default function ProductFormModal({
           setFormError('No tenés permiso para guardar este producto.')
         } else if (error.code === '23503') {
           setFormError('La categoría seleccionada ya no existe. Recargá la página e intentá de nuevo.')
+        } else if (error.code === 'PGRST116') {
+          setFormError(
+            'El producto cambió mientras lo editabas (por ejemplo, por una venta). Cerrá el formulario, recargá la lista y volvé a intentar.',
+          )
         } else {
           setFormError('No se pudo guardar el producto. Revisá tu conexión e intentá de nuevo.')
         }

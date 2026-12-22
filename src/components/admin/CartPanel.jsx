@@ -34,6 +34,7 @@ export default function CartPanel({
   onRemove,
   onCheckout,
   processing,
+  locked,
   error,
 }) {
   return (
@@ -85,7 +86,7 @@ export default function CartPanel({
                   <button
                     type="button"
                     onClick={() => onRemove(item.product_id)}
-                    disabled={processing}
+                    disabled={locked}
                     aria-label={`Quitar ${item.name} del carrito`}
                     className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 focus-visible:outline-2 focus-visible:outline-red-600 disabled:opacity-40"
                   >
@@ -98,7 +99,7 @@ export default function CartPanel({
                     <button
                       type="button"
                       onClick={() => onDecrement(item.product_id)}
-                      disabled={processing}
+                      disabled={locked}
                       aria-label={`Restar una unidad de ${item.name}`}
                       className="rounded-l-xl p-2 text-slate-600 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-900 disabled:opacity-40"
                     >
@@ -110,7 +111,7 @@ export default function CartPanel({
                     <button
                       type="button"
                       onClick={() => onIncrement(item.product_id)}
-                      disabled={processing || item.quantity >= item.stock}
+                      disabled={locked || item.quantity >= item.stock}
                       aria-label={`Sumar una unidad de ${item.name}`}
                       className="rounded-r-xl p-2 text-slate-600 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
                     >
@@ -134,7 +135,7 @@ export default function CartPanel({
               placeholder="Nombre del cliente"
               maxLength={120}
               className={inputClass}
-              disabled={processing}
+              disabled={locked}
             />
           </Field>
 
@@ -147,7 +148,7 @@ export default function CartPanel({
                   type="button"
                   aria-pressed={channel === option.value}
                   onClick={() => onChannelChange(option.value)}
-                  disabled={processing}
+                  disabled={locked}
                   className={`rounded-lg px-3 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-slate-900 disabled:opacity-60 ${
                     channel === option.value
                       ? 'bg-white text-slate-900 shadow-sm'
@@ -169,7 +170,7 @@ export default function CartPanel({
                   type="button"
                   aria-pressed={paymentMethod === option.value}
                   onClick={() => onPaymentMethodChange(option.value)}
-                  disabled={processing}
+                  disabled={locked}
                   className={`rounded-xl border px-3 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-60 ${
                     paymentMethod === option.value
                       ? 'border-slate-900 bg-slate-900 text-white'

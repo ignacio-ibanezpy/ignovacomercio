@@ -14,18 +14,31 @@
 }
 
 @media print {
-  body * {
-    visibility: hidden;
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
   }
 
-  .receipt-print-area,
-  .receipt-print-area * {
-    visibility: visible;
+  /* Oculta la app y cualquier otro portal; deja solo el portal que contiene el ticket. */
+  body > * {
+    display: none !important;
   }
 
+  body > :has(.receipt-print-area) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    padding: 0 !important;
+    background: #fff !important;
+    backdrop-filter: none !important;
+  }
+
+  /* Flujo normal (sin fixed) para que Chrome pagine tickets largos en varias hojas. */
   .receipt-print-area {
-    position: fixed !important;
-    inset: 0 auto auto 0 !important;
+    display: block !important;
+    position: static !important;
     width: 80mm !important;
     max-width: 80mm !important;
     max-height: none !important;
@@ -36,7 +49,8 @@
     box-shadow: none !important;
   }
 
-  .receipt-print-area > div {
+  .receipt-print-area > div:not(.receipt-no-print) {
+    display: block !important;
     max-height: none !important;
     overflow: visible !important;
     padding-left: 0 !important;

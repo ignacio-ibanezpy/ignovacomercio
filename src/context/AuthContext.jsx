@@ -59,6 +59,7 @@ export function AuthProvider({ children }) {
       setUser(nextSession?.user ?? null)
       setAuthLoading(false)
       if (!nextSession) {
+        requestRef.current += 1
         setStore(null)
         setStoreFor(null)
         setStoreError('')
@@ -96,7 +97,15 @@ export function AuthProvider({ children }) {
   }, [])
 
   const signOut = useCallback(async () => {
-    const result = await supabase.auth.signOut()
+    let result
+    try {
+      // scope local borra la sesión del dispositivo aunque falle la revocación en red.
+      result = await supabase.auth.signOut({ scope: 'local' })
+    } catch (error) {
+      result = { error }
+    }
+
+    requestRef.current += 1
     setSession(null)
     setUser(null)
     setStore(null)
